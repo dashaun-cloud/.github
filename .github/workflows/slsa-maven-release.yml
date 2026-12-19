@@ -1,0 +1,697 @@
+name: SLSA Build L3 Maven Release
+
+# Central, isolated SLSA Build Level 3 reusable release workflow for
+# dashaun-cloud Spring Boot / Maven repositories.
+#
+# Isolation guarantees:
+# - `build` runs repository code (Maven + tests + optional Buildpacks) with
+#   ONLY `contents: read`. It has no OIDC signing permissions (`id-token`),
+#   no attestation permissions, no deploy secrets, and no mutable Maven cache.
+# - `attest` and `attest-oci` never check out or execute repository code. They
+#   verify artifact SHA-256 digests and mint Sigstore SLSA build provenance and
+#   CycloneDX SBOM attestations bound to this trusted reusable workflow.
+# - `publish` and `publish-oci` never check out or execute repository code.
+#   They publish the executable JAR privately to tetsube Nexus over Tailscale
+#   and publish only the SBOM, optional buildpack SBOM, VEX files, Sigstore
+#   provenance bundle, and SHA256SUMS to the public GitHub Release.
+# - `verify` independently confirms the public GitHub Release contains no JAR,
+#   downloads the JAR from tetsube Nexus, and verifies both attestations pinned
+#   to this reusable signer workflow on GitHub-hosted runners.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to github.ref_name, must start with v)"
+        required: false
+        type: string
+        default: ""
+      java-version:
+        description: "Liberica JDK version for Maven build"
+        required: false
+        type: string
+        default: "25"
+      version-mode:
+        description: "How Maven gets the release version: git-extension, revision, or pinned"
+        required: false
+        type: string
+        default: "git-extension"
+      nexus-url:
+        description: "Tetsube Nexus base URL reachable over Tailscale"
+        required: false
+        type: string
+        default: "http://100.126.251.110:8081"
+      nexus-release-repo:
+        description: "Hosted Maven release repository on tetsube Nexus"
+        required: false
+        type: string
+        default: "maven-releases"
+      dtrack-url:
+        description: "OWASP Dependency-Track base URL"
+        required: false
+        type: string
+        default: "https://dependencytrack.dashaun.cloud"
+      build-oci-image:
+        description: "Build and push a Cloud Native Buildpacks OCI image to GHCR and attest its digest"
+        required: false
+        type: boolean
+        default: false
+      pack-builder:
+        description: "Paketo builder image used when build-oci-image is true"
+        required: false
+        type: string
+        default: "paketobuildpacks/builder-jammy-base"
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+      NEXUS_DEPLOY_USERNAME:
+        required: true
+      NEXUS_DEPLOY_PASSWORD:
+        required: true
+      DTRACK_API_KEY:
+        required: false
+    outputs:
+      tag:
+        description: "Released git tag"
+        value: ${{ jobs.build.outputs.tag }}
+      version:
+        description: "Released Maven version"
+        value: ${{ jobs.build.outputs.version }}
+      jar-sha256:
+        description: "SHA-256 digest of the attested executable JAR"
+        value: ${{ jobs.build.outputs.jar_sha256 }}
+
+# Nothing by default; each job requests only the minimum permissions it needs.
+permissions: {}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. ISOLATED BUILD JOB
+  #    Executes repository build/test code with contents:read ONLY.
+  #    No id-token, no attestations, no deploy secrets, no mutable Maven cache.
+  # ---------------------------------------------------------------------------
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      NEXUS_URL: ${{ inputs.nexus-url }}
+      VERSION_MODE: ${{ inputs.version-mode }}
+      JAVA_VERSION: ${{ inputs.java-version }}
+      BUILD_OCI_IMAGE: ${{ inputs.build-oci-image }}
+      PACK_BUILDER: ${{ inputs.pack-builder }}
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      group_id: ${{ steps.meta.outputs.group_id }}
+      artifact_id: ${{ steps.meta.outputs.artifact_id }}
+      jar_sha256: ${{ steps.collect.outputs.jar_sha256 }}
+      has_buildpack_sbom: ${{ steps.oci.outputs.has_buildpack_sbom || 'false' }}
+    steps:
+      - name: Validate tag format
+        id: tagcheck
+        run: |
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::Tag '${TAG}' must match vMAJOR.MINOR.PATCH with optional prerelease suffix"
+            exit 1
+          fi
+          case "${VERSION_MODE}" in
+            git-extension|revision|pinned) ;;
+            *) echo "::error::Unsupported version-mode '${VERSION_MODE}'"; exit 1 ;;
+          esac
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Liberica JDK (ephemeral, no shared Maven cache)
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: liberica
+          java-version: ${{ inputs.java-version }}
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: tetsube
+
+      - name: Check tetsube Nexus mirror is reachable
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+            "${NEXUS_URL%/}/repository/maven-public/")"
+          echo "tetsube Nexus maven-public http status: ${code}"
+          if [ "${code}" != "200" ]; then
+            echo "::error::tetsube Nexus maven-public returned ${code}; check Tailscale ACL (tag:ci -> tetsube:8081)"
+            exit 1
+          fi
+
+      - name: Generate read-only CI Maven mirror settings
+        run: |
+          cat > "${RUNNER_TEMP}/maven-mirror-settings.xml" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+            <mirrors>
+              <mirror>
+                <id>nexus</id>
+                <url>${NEXUS_URL%/}/repository/maven-public/</url>
+                <mirrorOf>*,!sonatype-snapshots</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+      - name: Resolve and validate Maven coordinates
+        id: meta
+        env:
+          EXPECTED_VERSION: ${{ steps.tagcheck.outputs.version }}
+        run: |
+          MVN="mvn"
+          if [ -x ./mvnw ]; then MVN="./mvnw"; fi
+
+          mvn_args=(-q -B -s "${RUNNER_TEMP}/maven-mirror-settings.xml")
+          if [ "${VERSION_MODE}" = "git-extension" ]; then
+            export VERSIONING_GIT_TAG="${TAG}"
+          elif [ "${VERSION_MODE}" = "revision" ]; then
+            mvn_args+=("-Drevision=${EXPECTED_VERSION}")
+          fi
+
+          actual_version="$("${MVN}" "${mvn_args[@]}" help:evaluate -Dexpression=project.version -DforceStdout)"
+          group_id="$("${MVN}" "${mvn_args[@]}" help:evaluate -Dexpression=project.groupId -DforceStdout)"
+          artifact_id="$("${MVN}" "${mvn_args[@]}" help:evaluate -Dexpression=project.artifactId -DforceStdout)"
+
+          echo "tag=${TAG} expected=${EXPECTED_VERSION} maven=${actual_version} coords=${group_id}:${artifact_id}"
+          if [ "${actual_version}" != "${EXPECTED_VERSION}" ]; then
+            echo "::error::Maven version '${actual_version}' does not match tag '${TAG}'"
+            exit 1
+          fi
+          if [ -z "${group_id}" ] || [ -z "${artifact_id}" ]; then
+            echo "::error::Could not determine groupId/artifactId from pom.xml"
+            exit 1
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${actual_version}" >> "$GITHUB_OUTPUT"
+          echo "group_id=${group_id}" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Build, test, and generate CycloneDX SBOM
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          MVN="mvn"
+          if [ -x ./mvnw ]; then MVN="./mvnw"; fi
+
+          mvn_args=(-B -s "${RUNNER_TEMP}/maven-mirror-settings.xml")
+          if [ "${VERSION_MODE}" = "git-extension" ]; then
+            export VERSIONING_GIT_TAG="${TAG}"
+          elif [ "${VERSION_MODE}" = "revision" ]; then
+            mvn_args+=("-Drevision=${VERSION}")
+          fi
+
+          "${MVN}" "${mvn_args[@]}" clean verify
+
+      - name: Stage executable JAR, resolved POM, SBOM, and VEX
+        id: collect
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT_ID: ${{ steps.meta.outputs.artifact_id }}
+        run: |
+          mapfile -t jars < <(find target -maxdepth 1 -type f -name '*.jar' \
+            ! -name '*-plain.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-tests.jar')
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "::error::Expected one executable JAR in target/, found ${#jars[@]}: ${jars[*]}"
+            exit 1
+          fi
+
+          src_sbom=""
+          for candidate in \
+              target/classes/META-INF/sbom/application.cdx.json \
+              target/application.cdx.json \
+              target/bom.json; do
+            if [ -f "${candidate}" ]; then src_sbom="${candidate}"; break; fi
+          done
+          if [ -z "${src_sbom}" ]; then
+            echo "::error::No CycloneDX JSON SBOM found under target/"
+            exit 1
+          fi
+
+          bundle="${RUNNER_TEMP}/release-bundle"
+          mkdir -p "${bundle}/staging" "${bundle}/dist"
+
+          jar="${bundle}/staging/${ARTIFACT_ID}-${VERSION}.jar"
+          pom="${bundle}/staging/${ARTIFACT_ID}-${VERSION}.pom"
+          sbom="${bundle}/dist/${ARTIFACT_ID}-${VERSION}.cdx.json"
+
+          cp "${jars[0]}" "${jar}"
+          cp "${src_sbom}" "${sbom}"
+
+          # Prepare a concrete POM with the exact release version for Nexus deployment.
+          if [ "${VERSION_MODE}" = "git-extension" ]; then
+            if [ ! -f ".git-versioned-pom.xml" ]; then
+              echo "::error::Expected .git-versioned-pom.xml from maven-git-versioning-extension"
+              exit 1
+            fi
+            cp ".git-versioned-pom.xml" "${pom}"
+          elif [ "${VERSION_MODE}" = "revision" ]; then
+            sed -E \
+              -e "s|<version>\\$\\{revision\\}</version>|<version>${VERSION}</version>|g" \
+              -e "s|<revision>[^<]+</revision>|<revision>${VERSION}</revision>|g" \
+              pom.xml > "${pom}"
+          else
+            cp pom.xml "${pom}"
+          fi
+
+          # Verify the staged POM carries the exact release version.
+          pom_version="$(xmllint --xpath "string(/*[local-name()='project']/*[local-name()='version'])" "${pom}")"
+          if [ "${pom_version}" != "${VERSION}" ]; then
+            echo "::error::Staged POM version '${pom_version}' does not match '${VERSION}'"
+            exit 1
+          fi
+
+          # Verify SBOM version and byte-for-byte match with embedded JAR SBOM.
+          sbom_version="$(jq -r '.metadata.component.version' "${sbom}")"
+          if [ "${sbom_version}" != "${VERSION}" ]; then
+            echo "::error::SBOM version '${sbom_version}' does not match '${VERSION}'"
+            exit 1
+          fi
+          unzip -p "${jar}" META-INF/sbom/application.cdx.json | cmp - "${sbom}"
+
+          # Copy VEX documents if present.
+          shopt -s nullglob
+          for vex in vex/*.vex.json; do
+            cp "${vex}" "${bundle}/dist/$(basename "${vex}")"
+          done
+
+          jar_sha256="$(sha256sum "${jar}" | awk '{print $1}')"
+          echo "jar_sha256=${jar_sha256}" >> "$GITHUB_OUTPUT"
+
+      - name: Install pack CLI
+        if: ${{ inputs.build-oci-image }}
+        uses: buildpacks/github-actions/setup-pack@06e250da5bb4ccb9a2103719a21d2a7f2252fe83 # v5.11.0
+
+      - name: Build OCI image with Cloud Native Buildpacks and extract SBOM
+        id: oci
+        if: ${{ inputs.build-oci-image }}
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT_ID: ${{ steps.meta.outputs.artifact_id }}
+          IMAGE: ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.version }}
+        run: |
+          cp "${RUNNER_TEMP}/maven-mirror-settings.xml" ".slsa-maven-settings.xml"
+          trap 'rm -f .slsa-maven-settings.xml' EXIT
+
+          pack build "${IMAGE}" \
+            --builder "${PACK_BUILDER}" \
+            --env "BP_JVM_VERSION=${JAVA_VERSION}" \
+            --env "BP_MAVEN_SETTINGS_PATH=.slsa-maven-settings.xml" \
+            --pull-policy if-not-present
+
+          bp_sbom_dir="${RUNNER_TEMP}/bp-sbom"
+          pack sbom download "${IMAGE}" --output-dir "${bp_sbom_dir}"
+
+          bundle="${RUNNER_TEMP}/release-bundle"
+          buildpack_cdx=""
+          while IFS= read -r f; do
+            [ -f "$f" ] || continue
+            cp "$f" "${bundle}/dist/${ARTIFACT_ID}-${VERSION}.buildpack.cdx.json"
+            buildpack_cdx="${bundle}/dist/${ARTIFACT_ID}-${VERSION}.buildpack.cdx.json"
+            break
+          done < <(find "${bp_sbom_dir}" -type f \( -iname '*.cdx.json' -o -iname '*.sbom.cdx.json' \))
+          if [ -z "${buildpack_cdx}" ]; then
+            echo "::error::No buildpack CycloneDX SBOM found under ${bp_sbom_dir}"
+            exit 1
+          fi
+
+          docker save -o "${bundle}/staging/${ARTIFACT_ID}-${VERSION}.oci.tar" "${IMAGE}"
+          echo "has_buildpack_sbom=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release bundle for isolated attestation and publishing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: slsa-release-bundle
+          path: ${{ runner.temp }}/release-bundle
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # 2. ISOLATED ATTESTATION JOB
+  #    Never checks out or executes repository code.
+  #    Verifies JAR digest and mints SLSA provenance + CycloneDX SBOM attestations.
+  # ---------------------------------------------------------------------------
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      EXPECTED_JAR_SHA256: ${{ needs.build.outputs.jar_sha256 }}
+    outputs:
+      provenance_url: ${{ steps.provenance.outputs.attestation-url }}
+      sbom_attestation_url: ${{ steps.sbom.outputs.attestation-url }}
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slsa-release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Verify JAR digest matches build output
+        run: |
+          jar="${RUNNER_TEMP}/release-bundle/staging/${ARTIFACT_ID}-${VERSION}.jar"
+          actual="$(sha256sum "${jar}" | awk '{print $1}')"
+          if [ "${actual}" != "${EXPECTED_JAR_SHA256}" ]; then
+            echo "::error::JAR SHA-256 mismatch: expected ${EXPECTED_JAR_SHA256}, got ${actual}"
+            exit 1
+          fi
+
+      - name: Attest SLSA build provenance (JAR)
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-bundle/staging/${{ needs.build.outputs.artifact_id }}-${{ needs.build.outputs.version }}.jar
+
+      - name: Attest CycloneDX SBOM (JAR)
+        id: sbom
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: ${{ runner.temp }}/release-bundle/staging/${{ needs.build.outputs.artifact_id }}-${{ needs.build.outputs.version }}.jar
+          sbom-path: ${{ runner.temp }}/release-bundle/dist/${{ needs.build.outputs.artifact_id }}-${{ needs.build.outputs.version }}.cdx.json
+
+      - name: Stage provenance bundle and checksums for public release
+        env:
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          dist="${RUNNER_TEMP}/release-bundle/dist"
+          if [ -z "${PROVENANCE_BUNDLE}" ] || [ ! -f "${PROVENANCE_BUNDLE}" ]; then
+            echo "::error::Build provenance bundle not found at '${PROVENANCE_BUNDLE}'"
+            exit 1
+          fi
+          cp "${PROVENANCE_BUNDLE}" "${dist}/${ARTIFACT_ID}-${VERSION}.provenance.intoto.jsonl"
+
+          # Guardrail: never allow JARs or OCI tarballs into public release assets.
+          if find "${dist}" -type f \( -name '*.jar' -o -name '*.tar' \) | grep -q .; then
+            echo "::error::Refusing to stage binary archive in public GitHub Release dist/"
+            exit 1
+          fi
+
+          (cd "${dist}" && sha256sum -- * > SHA256SUMS)
+
+      - name: Upload public release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: slsa-public-release-assets
+          path: ${{ runner.temp }}/release-bundle/dist
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # 3. ISOLATED PUBLISH JOB (Private Nexus JAR + Public GitHub Release + DTrack)
+  #    Never checks out repository code, has no id-token / attestation write perms.
+  # ---------------------------------------------------------------------------
+  publish:
+    needs: [build, attest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      VERSION: ${{ needs.build.outputs.version }}
+      GROUP_ID: ${{ needs.build.outputs.group_id }}
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      EXPECTED_JAR_SHA256: ${{ needs.build.outputs.jar_sha256 }}
+      HAS_BUILDPACK_SBOM: ${{ needs.build.outputs.has_buildpack_sbom }}
+      NEXUS_URL: ${{ inputs.nexus-url }}
+      NEXUS_RELEASE_REPO: ${{ inputs.nexus-release-repo }}
+      DTRACK_URL: ${{ inputs.dtrack-url }}
+      PROVENANCE_URL: ${{ needs.attest.outputs.provenance_url }}
+      SBOM_ATTESTATION_URL: ${{ needs.attest.outputs.sbom_attestation_url }}
+    steps:
+      - name: Download release bundle and public assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slsa-release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Download public release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slsa-public-release-assets
+          path: ${{ runner.temp }}/public-dist
+
+      - name: Verify JAR digest before publishing
+        run: |
+          jar="${RUNNER_TEMP}/release-bundle/staging/${ARTIFACT_ID}-${VERSION}.jar"
+          actual="$(sha256sum "${jar}" | awk '{print $1}')"
+          if [ "${actual}" != "${EXPECTED_JAR_SHA256}" ]; then
+            echo "::error::JAR SHA-256 mismatch before publish: expected ${EXPECTED_JAR_SHA256}, got ${actual}"
+            exit 1
+          fi
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: tetsube
+
+      - name: Publish attested JAR privately to tetsube Nexus
+        env:
+          NEXUS_DEPLOY_USERNAME: ${{ secrets.NEXUS_DEPLOY_USERNAME }}
+          NEXUS_DEPLOY_PASSWORD: ${{ secrets.NEXUS_DEPLOY_PASSWORD }}
+        run: |
+          if [ -z "${NEXUS_DEPLOY_USERNAME}" ] || [ -z "${NEXUS_DEPLOY_PASSWORD}" ]; then
+            echo "::error::NEXUS_DEPLOY_USERNAME and NEXUS_DEPLOY_PASSWORD secrets must be set"
+            exit 1
+          fi
+
+          cat > "${RUNNER_TEMP}/nexus-deploy-settings.xml" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+            <servers>
+              <server>
+                <id>nexus-releases</id>
+                <username>\${env.NEXUS_DEPLOY_USERNAME}</username>
+                <password>\${env.NEXUS_DEPLOY_PASSWORD}</password>
+              </server>
+            </servers>
+            <mirrors>
+              <mirror>
+                <id>nexus</id>
+                <url>${NEXUS_URL%/}/repository/maven-public/</url>
+                <mirrorOf>*,!sonatype-snapshots,!nexus-releases</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+          mvn -B -s "${RUNNER_TEMP}/nexus-deploy-settings.xml" \
+            org.apache.maven.plugins:maven-deploy-plugin:3.1.4:deploy-file \
+            -Dfile="${RUNNER_TEMP}/release-bundle/staging/${ARTIFACT_ID}-${VERSION}.jar" \
+            -DpomFile="${RUNNER_TEMP}/release-bundle/staging/${ARTIFACT_ID}-${VERSION}.pom" \
+            -Dpackaging=jar \
+            -DrepositoryId=nexus-releases \
+            -Durl="${NEXUS_URL%/}/repository/${NEXUS_RELEASE_REPO}/"
+
+      - name: Create or update public GitHub Release (no JAR)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dist="${RUNNER_TEMP}/public-dist"
+          if find "${dist}" -type f \( -name '*.jar' -o -name '*.tar' \) | grep -q .; then
+            echo "::error::Refusing to upload binary archive to public GitHub Release"
+            exit 1
+          fi
+
+          jar_name="${ARTIFACT_ID}-${VERSION}.jar"
+          {
+            echo "## Supply chain (SLSA Build Level 3)"
+            echo
+            echo "- Signer workflow: \`dashaun-cloud/.github/.github/workflows/slsa-maven-release.yml\`"
+            echo "- Build provenance attestation: ${PROVENANCE_URL}"
+            echo "- Build provenance bundle: \`${ARTIFACT_ID}-${VERSION}.provenance.intoto.jsonl\`"
+            echo "- SBOM attestation: ${SBOM_ATTESTATION_URL}"
+            echo "- CycloneDX SBOM: \`${ARTIFACT_ID}-${VERSION}.cdx.json\` (also embedded in the JAR at \`META-INF/sbom/application.cdx.json\`)"
+            if [ "${HAS_BUILDPACK_SBOM}" = "true" ]; then
+              echo "- Buildpack SBOM: \`${ARTIFACT_ID}-${VERSION}.buildpack.cdx.json\`"
+            fi
+            echo "- Executable JAR: published privately to tetsube Nexus (\`${GROUP_ID}:${ARTIFACT_ID}:${VERSION}\` in \`${NEXUS_RELEASE_REPO}\`, \`sha256:${EXPECTED_JAR_SHA256}\`); not attached to this public release"
+            echo
+            echo "Verify the JAR fetched from Nexus before deploying it:"
+            echo
+            echo '```sh'
+            echo "scripts/verify-provenance.sh ${TAG}"
+            echo "# or verify a downloaded JAR directly:"
+            echo "gh attestation verify ${jar_name} --repo ${GITHUB_REPOSITORY} --signer-workflow dashaun-cloud/.github/.github/workflows/slsa-maven-release.yml --deny-self-hosted-runners"
+            echo '```'
+          } > "${RUNNER_TEMP}/release-notes.md"
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            gh release upload "${TAG}" "${dist}"/* --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file "${RUNNER_TEMP}/release-notes.md"
+          else
+            prerelease=""
+            case "${VERSION}" in *-*) prerelease="--prerelease" ;; esac
+            gh release create "${TAG}" "${dist}"/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "${ARTIFACT_ID} ${VERSION}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md" \
+              --generate-notes \
+              --verify-tag \
+              ${prerelease}
+          fi
+
+      - name: Upload SBOM to OWASP Dependency-Track
+        env:
+          DTRACK_API_KEY: ${{ secrets.DTRACK_API_KEY }}
+        run: |
+          if [ -z "${DTRACK_URL}" ] || [ -z "${DTRACK_API_KEY}" ]; then
+            echo "::warning::DTRACK_URL or DTRACK_API_KEY not set, skipping Dependency-Track upload"
+            exit 0
+          fi
+          curl --fail-with-body -sS -X POST "${DTRACK_URL%/}/api/v1/bom" \
+            -H "X-Api-Key: ${DTRACK_API_KEY}" \
+            --form-string "projectName=${ARTIFACT_ID}" \
+            --form-string "projectVersion=${VERSION}" \
+            --form-string "autoCreate=true" \
+            -F "bom=@${RUNNER_TEMP}/public-dist/${ARTIFACT_ID}-${VERSION}.cdx.json"
+
+  # ---------------------------------------------------------------------------
+  # 3b. OPTIONAL ISOLATED OCI PUBLISH JOB (only when build-oci-image is true)
+  # ---------------------------------------------------------------------------
+  publish-oci:
+    needs: [build, attest]
+    if: ${{ inputs.build-oci-image }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      IMAGE: ghcr.io/${{ github.repository }}:${{ needs.build.outputs.version }}
+      LATEST_IMAGE: ghcr.io/${{ github.repository }}:latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: slsa-release-bundle
+          path: ${{ runner.temp }}/release-bundle
+
+      - name: Push OCI image to GHCR
+        id: push
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker load -i "${RUNNER_TEMP}/release-bundle/staging/${ARTIFACT_ID}-${VERSION}.oci.tar"
+          docker push "${IMAGE}"
+          docker tag "${IMAGE}" "${LATEST_IMAGE}"
+          docker push "${LATEST_IMAGE}"
+          digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE}" | sed 's/.*@//')"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------------------
+  # 3c. OPTIONAL ISOLATED OCI ATTESTATION JOB
+  # ---------------------------------------------------------------------------
+  attest-oci:
+    needs: [build, publish-oci]
+    if: ${{ inputs.build-oci-image }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+      packages: read
+    steps:
+      - name: Attest SLSA build provenance (OCI image)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ needs.publish-oci.outputs.digest }}
+
+  # ---------------------------------------------------------------------------
+  # 4. INDEPENDENT VERIFY JOB
+  #    Confirms public GitHub Release excludes JARs, downloads the JAR from
+  #    tetsube Nexus, and verifies both SLSA provenance and SBOM attestations
+  #    strictly pinned to this reusable signer workflow.
+  # ---------------------------------------------------------------------------
+  verify:
+    needs: [build, attest, publish, publish-oci, attest-oci]
+    if: ${{ !failure() && !cancelled() && needs.build.result == 'success' && needs.attest.result == 'success' && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+      VERSION: ${{ needs.build.outputs.version }}
+      GROUP_ID: ${{ needs.build.outputs.group_id }}
+      ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+      HAS_BUILDPACK_SBOM: ${{ needs.build.outputs.has_buildpack_sbom }}
+      NEXUS_URL: ${{ inputs.nexus-url }}
+      NEXUS_RELEASE_REPO: ${{ inputs.nexus-release-repo }}
+      SIGNER_WORKFLOW: dashaun-cloud/.github/.github/workflows/slsa-maven-release.yml
+    steps:
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: tetsube
+
+      - name: Verify public GitHub Release assets exclude JAR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+          echo "${assets}"
+          if echo "${assets}" | grep -q '\.jar$'; then
+            echo "::error::Public GitHub Release ${TAG} must not include a .jar asset"
+            exit 1
+          fi
+          echo "${assets}" | grep -Fxq "${ARTIFACT_ID}-${VERSION}.cdx.json"
+          echo "${assets}" | grep -Fxq "${ARTIFACT_ID}-${VERSION}.provenance.intoto.jsonl"
+          if [ "${HAS_BUILDPACK_SBOM}" = "true" ]; then
+            echo "${assets}" | grep -Fxq "${ARTIFACT_ID}-${VERSION}.buildpack.cdx.json"
+          fi
+
+      - name: Fetch JAR from tetsube Nexus and verify SLSA L3 attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          group_path="${GROUP_ID//.//}"
+          jar_name="${ARTIFACT_ID}-${VERSION}.jar"
+          jar_url="${NEXUS_URL%/}/repository/${NEXUS_RELEASE_REPO}/${group_path}/${ARTIFACT_ID}/${VERSION}/${jar_name}"
+          echo "Downloading ${jar_name} from ${jar_url}"
+          curl -fsSL -o "${RUNNER_TEMP}/${jar_name}" "${jar_url}"
+
+          common=(
+            --repo "${GITHUB_REPOSITORY}"
+            --signer-workflow "${SIGNER_WORKFLOW}"
+            --deny-self-hosted-runners
+          )
+
+          echo "Verifying SLSA build provenance for ${jar_name}"
+          gh attestation verify "${RUNNER_TEMP}/${jar_name}" "${common[@]}"
+
+          echo "Verifying CycloneDX SBOM attestation for ${jar_name}"
+          gh attestation verify "${RUNNER_TEMP}/${jar_name}" "${common[@]}" \
+            --predicate-type "https://cyclonedx.org/bom"
