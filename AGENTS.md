@@ -35,7 +35,7 @@ Every release build **must** generate a CycloneDX JSON SBOM embedded inside the 
   - Public GitHub Releases attach only the CycloneDX SBOM (`.cdx.json`, plus `.buildpack.cdx.json` when building OCI images), any `vex/*.vex.json` files, the Sigstore build provenance bundle (`.provenance.intoto.jsonl`), and `SHA256SUMS`. Executable `.jar` files are never published to public GitHub Releases.
   - Executable `.jar` artifacts are published privately to tetsube Nexus (`maven-releases`) over Tailscale (`tailscale/github-action`, `tag:ci`).
   - Build, attestation, publishing, and verification run in separate jobs with pinned action SHAs and no shared mutable Maven cache.
-  - Every release uploads the CycloneDX SBOM to OWASP Dependency-Track (`https://dependencytrack.dashaun.cloud`).
+  - Every release uploads the CycloneDX SBOM to OWASP Dependency-Track (`https://dependencycheck.dashaun.cloud`).
   - Consumers verify downloaded JARs against `--signer-workflow dashaun-cloud/.github/.github/workflows/slsa-maven-release.yml --deny-self-hosted-runners`.
 
 ---

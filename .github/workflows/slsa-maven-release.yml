@@ -37,10 +37,10 @@ on:
         type: string
         default: "git-extension"
       nexus-url:
-        description: "Tetsube Nexus base URL reachable over Tailscale"
+        description: "Optional override for the private Nexus base URL; defaults to the NEXUS_URL secret"
         required: false
         type: string
-        default: "http://100.126.251.110:8081"
+        default: ""
       nexus-release-repo:
         description: "Hosted Maven release repository on tetsube Nexus"
         required: false
@@ -50,7 +50,7 @@ on:
         description: "OWASP Dependency-Track base URL"
         required: false
         type: string
-        default: "https://dependencytrack.dashaun.cloud"
+        default: "https://dependencycheck.dashaun.cloud"
       build-oci-image:
         description: "Build and push a Cloud Native Buildpacks OCI image to GHCR and attest its digest"
         required: false
@@ -71,6 +71,9 @@ on:
       NEXUS_DEPLOY_PASSWORD:
         required: true
       DTRACK_API_KEY:
+        required: false
+      NEXUS_URL:
+        description: "Private Nexus base URL reachable over Tailscale (org secret, kept out of public logs)"
         required: false
     outputs:
       tag:
@@ -98,7 +101,7 @@ jobs:
       contents: read
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
-      NEXUS_URL: ${{ inputs.nexus-url }}
+      NEXUS_URL: ${{ inputs.nexus-url || secrets.NEXUS_URL }}
       VERSION_MODE: ${{ inputs.version-mode }}
       JAVA_VERSION: ${{ inputs.java-version }}
       BUILD_OCI_IMAGE: ${{ inputs.build-oci-image }}
@@ -147,6 +150,10 @@ jobs:
 
       - name: Check tetsube Nexus mirror is reachable
         run: |
+          if [ -z "${NEXUS_URL}" ]; then
+            echo "::error::Set the NEXUS_URL org secret or pass the nexus-url input"
+            exit 1
+          fi
           code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
             "${NEXUS_URL%/}/repository/maven-public/")"
           echo "tetsube Nexus maven-public http status: ${code}"
@@ -453,7 +460,7 @@ jobs:
       ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
       EXPECTED_JAR_SHA256: ${{ needs.build.outputs.jar_sha256 }}
       HAS_BUILDPACK_SBOM: ${{ needs.build.outputs.has_buildpack_sbom }}
-      NEXUS_URL: ${{ inputs.nexus-url }}
+      NEXUS_URL: ${{ inputs.nexus-url || secrets.NEXUS_URL }}
       NEXUS_RELEASE_REPO: ${{ inputs.nexus-release-repo }}
       DTRACK_URL: ${{ inputs.dtrack-url }}
       PROVENANCE_URL: ${{ needs.attest.outputs.provenance_url }}
@@ -664,7 +671,7 @@ jobs:
       GROUP_ID: ${{ needs.build.outputs.group_id }}
       ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
       HAS_BUILDPACK_SBOM: ${{ needs.build.outputs.has_buildpack_sbom }}
-      NEXUS_URL: ${{ inputs.nexus-url }}
+      NEXUS_URL: ${{ inputs.nexus-url || secrets.NEXUS_URL }}
       NEXUS_RELEASE_REPO: ${{ inputs.nexus-release-repo }}
       SIGNER_WORKFLOW: dashaun-cloud/.github/.github/workflows/slsa-maven-release.yml
     steps:
