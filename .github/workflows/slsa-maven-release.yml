@@ -50,7 +50,7 @@ on:
         description: "OWASP Dependency-Track base URL"
         required: false
         type: string
-        default: "https://dependencycheck.dashaun.cloud"
+        default: "https://dependencytrack.dashaun.cloud"
       build-oci-image:
         description: "Build and push a Cloud Native Buildpacks OCI image to GHCR and attest its digest"
         required: false
