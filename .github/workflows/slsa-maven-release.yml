@@ -61,6 +61,22 @@ on:
         required: false
         type: string
         default: "paketobuildpacks/builder-jammy-base"
+      oci-build-command:
+        description: >-
+          Optional repository command that builds the OCI image instead of
+          `pack build`, for images that need repository-specific buildpacks.
+          It runs in the build job with IMAGE (the image name it must produce),
+          VERSION, and MAVEN_SETTINGS (the read-only mirror settings file) set.
+        required: false
+        type: string
+        default: ""
+      build-runner:
+        description: >-
+          GitHub-hosted runner label for the build job. The OCI image gets this
+          runner's architecture, so use ubuntu-24.04-arm for an arm64 image.
+        required: false
+        type: string
+        default: "ubuntu-latest"
     secrets:
       TS_OAUTH_CLIENT_ID:
         required: true
@@ -96,7 +112,7 @@ jobs:
   #    No id-token, no attestations, no deploy secrets, no mutable Maven cache.
   # ---------------------------------------------------------------------------
   build:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.build-runner }}
     permissions:
       contents: read
     env:
@@ -208,10 +224,12 @@ jobs:
             exit 1
           fi
 
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${actual_version}" >> "$GITHUB_OUTPUT"
-          echo "group_id=${group_id}" >> "$GITHUB_OUTPUT"
-          echo "artifact_id=${artifact_id}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=${TAG}"
+            echo "version=${actual_version}"
+            echo "group_id=${group_id}"
+            echo "artifact_id=${artifact_id}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build, test, and generate CycloneDX SBOM
         env:
@@ -334,15 +352,27 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           ARTIFACT_ID: ${{ steps.meta.outputs.artifact_id }}
           IMAGE: ghcr.io/${{ github.repository }}:${{ steps.meta.outputs.version }}
+          OCI_BUILD_COMMAND: ${{ inputs.oci-build-command }}
         run: |
-          cp "${RUNNER_TEMP}/maven-mirror-settings.xml" ".slsa-maven-settings.xml"
-          trap 'rm -f .slsa-maven-settings.xml' EXIT
+          if [ -n "${OCI_BUILD_COMMAND}" ]; then
+            # Repository-owned image build (for example spring-boot:build-image
+            # with extra buildpacks). It must produce ${IMAGE}.
+            MAVEN_SETTINGS="${RUNNER_TEMP}/maven-mirror-settings.xml" bash -euo pipefail -c "${OCI_BUILD_COMMAND}"
+            if ! docker image inspect "${IMAGE}" > /dev/null 2>&1; then
+              echo "::error::oci-build-command did not produce ${IMAGE}"
+              exit 1
+            fi
+          else
+            cp "${RUNNER_TEMP}/maven-mirror-settings.xml" ".slsa-maven-settings.xml"
+            trap 'rm -f .slsa-maven-settings.xml' EXIT
 
-          pack build "${IMAGE}" \
-            --builder "${PACK_BUILDER}" \
-            --env "BP_JVM_VERSION=${JAVA_VERSION}" \
-            --env "BP_MAVEN_SETTINGS_PATH=.slsa-maven-settings.xml" \
-            --pull-policy if-not-present
+            pack build "${IMAGE}" \
+              --builder "${PACK_BUILDER}" \
+              --env "BP_JVM_VERSION=${JAVA_VERSION}" \
+              --env "BP_MAVEN_SETTINGS_PATH=.slsa-maven-settings.xml" \
+              --pull-policy if-not-present
+          fi
+          echo "Built ${IMAGE} for $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE}")"
 
           bp_sbom_dir="${RUNNER_TEMP}/bp-sbom"
           pack sbom download "${IMAGE}" --output-dir "${bp_sbom_dir}"

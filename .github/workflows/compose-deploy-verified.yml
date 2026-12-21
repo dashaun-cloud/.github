@@ -1,0 +1,489 @@
+name: Verified Docker Compose Deploy
+
+# Central reusable workflow that deploys the OCI image of a release produced
+# by slsa-maven-release.yml (build-oci-image: true) to a Docker Compose host
+# on the tailnet, with no human in the loop. It is the Compose counterpart of
+# cf-deploy-verified.yml and keeps the same gates.
+#
+# Job isolation:
+# - `verify` holds no deploy credentials and runs no repository code. It
+#   checks the public GitHub Release (SHA256SUMS, SBOM, no JAR), resolves the
+#   image digest for the release version in GHCR, and verifies that digest's
+#   SLSA build provenance, pinned to the central signer workflow, this
+#   repository, and the release tag. It also checks the image platform.
+# - `review` is the automated deployment review against Dependency-Track,
+#   identical to cf-deploy-verified.yml.
+# - `deploy` joins the tailnet and runs the host's `compose-deploy` forced
+#   command over SSH with the verified digest. The host pulls exactly that
+#   digest, replaces one Compose service, checks it, and rolls back on failure.
+#   The SSH key can run nothing else and is pinned to one app on the host.
+# - `report` always emits a Chronicle LAUNCH event (DEPLOYED, ROLLED_BACK,
+#   DEPLOY_FAILED, or DEPLOY_BLOCKED).
+#
+# Host setup: see scripts/compose-deploy in this repository.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to deploy, for example v1.2.3"
+        required: true
+        type: string
+      environment:
+        description: "GitHub Environment for the deploy job: scopes the SSH key and records deployment history (no required reviewers)"
+        required: false
+        type: string
+        default: "production"
+      host:
+        description: "Tailnet IP or MagicDNS name of the Docker Compose host"
+        required: true
+        type: string
+      ssh-user:
+        description: "Host account whose authorized_keys holds the forced-command deploy key"
+        required: true
+        type: string
+      app:
+        description: "App name in the host's compose-deploy config; defaults to the Maven artifactId"
+        required: false
+        type: string
+        default: ""
+      platform:
+        description: "Required image platform, for example linux/arm64 or linux/amd64"
+        required: true
+        type: string
+      target-name:
+        description: "Name of the deploy target in the Chronicle event; defaults to the host"
+        required: false
+        type: string
+        default: ""
+      live-url:
+        description: "Optional URL reported in the Chronicle event"
+        required: false
+        type: string
+        default: ""
+      fail-on:
+        description: "Lowest unsuppressed Dependency-Track severity that blocks the deploy: critical, high, medium, low, or none"
+        required: false
+        type: string
+        default: "critical"
+      dtrack-url:
+        description: "OWASP Dependency-Track base URL"
+        required: false
+        type: string
+        default: "https://dependencytrack.dashaun.cloud"
+      dtrack-wait-seconds:
+        description: "How long the review waits for Dependency-Track to finish analyzing the latest SBOM upload"
+        required: false
+        type: number
+        default: 600
+      chronicle-domain:
+        description: "Chronicle event domain"
+        required: false
+        type: string
+        default: "dashaun.cloud"
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+      DTRACK_API_KEY:
+        description: "Dependency-Track key with VIEW_PORTFOLIO and VIEW_VULNERABILITY"
+        required: true
+      # The SSH secrets are optional here because they live in the GitHub
+      # Environment, which the deploy job reads directly.
+      DEPLOY_SSH_KEY:
+        description: "Private key whose public half is the host's forced-command compose-deploy key"
+        required: false
+      DEPLOY_SSH_KNOWN_HOSTS:
+        description: "known_hosts line(s) for the host, as written by ssh-keyscan"
+        required: false
+      CHRONICLE_API_URL:
+        required: false
+      CHRONICLE_API_KEY:
+        required: false
+    outputs:
+      version:
+        description: "Deployed version"
+        value: ${{ jobs.verify.outputs.version }}
+      image:
+        description: "Deployed image reference, pinned by digest"
+        value: ${{ jobs.verify.outputs.image }}
+      outcome:
+        description: "deployed, rolled_back, failed, or empty when verify or review stopped the run"
+        value: ${{ jobs.deploy.outputs.outcome }}
+
+# Nothing by default; each job requests only the minimum permissions it needs.
+permissions: {}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. VERIFY
+  #    No deploy credentials, no repository code. Resolve the release image
+  #    digest and verify it against the attestation minted by
+  #    slsa-maven-release.yml.
+  # ---------------------------------------------------------------------------
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
+      packages: read
+    env:
+      TAG: ${{ inputs.tag }}
+      PLATFORM: ${{ inputs.platform }}
+      SIGNER_WORKFLOW: dashaun-cloud/.github/.github/workflows/slsa-maven-release.yml
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      artifact_id: ${{ steps.meta.outputs.artifact_id }}
+      boot_version: ${{ steps.meta.outputs.boot_version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - name: Validate inputs
+        run: |
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::Tag '${TAG}' must match vMAJOR.MINOR.PATCH with optional prerelease suffix"
+            exit 1
+          fi
+          if [[ ! "${PLATFORM}" =~ ^linux/(amd64|arm64)$ ]]; then
+            echo "::error::platform must be linux/amd64 or linux/arm64"
+            exit 1
+          fi
+
+      - name: Download public release assets and check SHA256SUMS
+        id: meta
+        run: |
+          dist="${RUNNER_TEMP}/release"
+          mkdir -p "${dist}"
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --dir "${dist}"
+
+          # Public releases must never carry an executable JAR.
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets \
+              --jq '.assets[].name' | grep -q '\.jar$'; then
+            echo "::error::Public GitHub Release ${TAG} must not include a .jar asset"
+            exit 1
+          fi
+
+          (cd "${dist}" && sha256sum --check --strict SHA256SUMS)
+
+          version="${TAG#v}"
+          mapfile -t bundles < <(find "${dist}" -maxdepth 1 -name "*-${version}.provenance.intoto.jsonl")
+          if [ "${#bundles[@]}" -ne 1 ]; then
+            echo "::error::Expected one provenance bundle for ${version}, found ${#bundles[@]}"
+            exit 1
+          fi
+          base="$(basename "${bundles[0]}" .provenance.intoto.jsonl)"
+          sbom="${dist}/${base}.cdx.json"
+          if [ ! -f "${sbom}" ] || [ ! -f "${dist}/${base}.buildpack.cdx.json" ]; then
+            echo "::error::Release ${TAG} needs ${base}.cdx.json and ${base}.buildpack.cdx.json (build-oci-image: true)"
+            exit 1
+          fi
+
+          artifact_id="$(jq -r '.metadata.component.name // empty' "${sbom}")"
+          sbom_version="$(jq -r '.metadata.component.version // empty' "${sbom}")"
+          boot_version="$(jq -r '[.components[]? | select(.group == "org.springframework.boot" and .name == "spring-boot") | .version][0] // empty' "${sbom}")"
+          if [ "${artifact_id}-${version}" != "${base}" ] || [ "${sbom_version}" != "${version}" ]; then
+            echo "::error::SBOM component ${artifact_id}:${sbom_version} does not match release asset ${base}"
+            exit 1
+          fi
+
+          prerelease=false
+          case "${version}" in *-*) prerelease=true ;; esac
+          {
+            echo "version=${version}"
+            echo "artifact_id=${artifact_id}"
+            echo "boot_version=${boot_version}"
+            echo "prerelease=${prerelease}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Resolve the release image digest and verify its provenance
+        id: image
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin > /dev/null
+
+          # The tag is only a lookup; the digest is what gets verified and deployed.
+          desc="$(docker buildx imagetools inspect "${repo}:${VERSION}" --format '{{json .Manifest}}')"
+          digest="$(jq -r '.digest' <<< "${desc}")"
+          if jq -e '.manifests' <<< "${desc}" > /dev/null; then
+            # Multi-platform index: pick the manifest for the target platform.
+            digest="$(jq -r --arg os "${PLATFORM%/*}" --arg arch "${PLATFORM#*/}" \
+              '[.manifests[] | select(.platform.os == $os and .platform.architecture == $arch) | .digest][0] // empty' <<< "${desc}")"
+          fi
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::No ${PLATFORM} image for ${repo}:${VERSION}"
+            exit 1
+          fi
+          image="${repo}@${digest}"
+          actual="$(docker buildx imagetools inspect "${image}" --format '{{json .Image}}' | jq -r '"\(.os)/\(.architecture)"')"
+          if [ "${actual}" != "${PLATFORM}" ]; then
+            echo "::error::${image} is ${actual}, the target runs ${PLATFORM}"
+            exit 1
+          fi
+
+          echo "Verifying SLSA build provenance of ${image}"
+          gh attestation verify "oci://${image}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${SIGNER_WORKFLOW}" \
+            --source-ref "refs/tags/${TAG}" \
+            --deny-self-hosted-runners
+
+          docker logout ghcr.io > /dev/null
+          echo "Verified ${image} (${PLATFORM})" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+
+  # ---------------------------------------------------------------------------
+  # 2. REVIEW
+  #    Same automated review as cf-deploy-verified.yml. Holds only the
+  #    Dependency-Track key. Fails closed when the analysis is missing or stale.
+  # ---------------------------------------------------------------------------
+  review:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      ARTIFACT_ID: ${{ needs.verify.outputs.artifact_id }}
+      FAIL_ON: ${{ inputs.fail-on }}
+      DTRACK_URL: ${{ inputs.dtrack-url }}
+      DTRACK_WAIT_SECONDS: ${{ inputs.dtrack-wait-seconds }}
+      DTRACK_API_KEY: ${{ secrets.DTRACK_API_KEY }}
+    outputs:
+      decision: ${{ steps.review.outputs.decision }}
+      reason: ${{ steps.review.outputs.reason }}
+    steps:
+      - name: Review the release in Dependency-Track
+        id: review
+        run: |
+          decide() {
+            echo "decision=$1" >> "$GITHUB_OUTPUT"
+            echo "reason=$2" >> "$GITHUB_OUTPUT"
+            echo "### Deployment review: $1" >> "$GITHUB_STEP_SUMMARY"
+            echo "$2" >> "$GITHUB_STEP_SUMMARY"
+            echo "Deployment review: $1 ($2)"
+            exit 0
+          }
+
+          case "${FAIL_ON}" in
+            critical) threshold=4 ;; high) threshold=3 ;; medium) threshold=2 ;; low) threshold=1 ;; none) threshold=99 ;;
+            *) decide block "Unsupported fail-on '${FAIL_ON}'" ;;
+          esac
+          if [ -z "${DTRACK_API_KEY}" ]; then
+            decide block "DTRACK_API_KEY is not set, so the release cannot be reviewed"
+          fi
+
+          api() {
+            curl -fsS --max-time 30 -H "X-Api-Key: ${DTRACK_API_KEY}" -H "Accept: application/json" \
+              "${DTRACK_URL%/}/api/v1/$1"
+          }
+
+          if ! project="$(api "project/lookup?name=${ARTIFACT_ID}&version=${VERSION}")"; then
+            decide block "Dependency-Track has no project ${ARTIFACT_ID} ${VERSION} (or the key lacks VIEW_PORTFOLIO)"
+          fi
+          uuid="$(jq -r '.uuid' <<< "${project}")"
+          last_bom="$(jq -r '.lastBomImport // 0' <<< "${project}")"
+
+          deadline=$(( $(date +%s) + DTRACK_WAIT_SECONDS ))
+          while :; do
+            metrics="$(api "metrics/project/${uuid}/current" || echo '{}')"
+            analyzed="$(jq -r '.lastOccurrence // 0' <<< "${metrics}")"
+            if [ "${analyzed}" != "0" ] && [ "${analyzed}" -ge "${last_bom}" ]; then break; fi
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              decide block "Dependency-Track has not analyzed the latest SBOM for ${ARTIFACT_ID} ${VERSION} within ${DTRACK_WAIT_SECONDS}s"
+            fi
+            echo "Waiting for Dependency-Track analysis (metrics ${analyzed}, SBOM ${last_bom})"
+            sleep 20
+          done
+
+          policy_fail="$(jq -r '.policyViolationsFail // 0' <<< "${metrics}")"
+
+          if ! findings="$(api "finding/project/${uuid}?suppressed=false")"; then
+            decide block "Could not read findings for ${ARTIFACT_ID} ${VERSION} (the key needs VIEW_VULNERABILITY)"
+          fi
+          rank='{"CRITICAL":4,"HIGH":3,"MEDIUM":2,"LOW":1}'
+          blocking="$(jq -r --argjson rank "${rank}" --argjson t "${threshold}" '
+            [ .[] | select((.analysis.isSuppressed // false) | not)
+                  | select(($rank[.vulnerability.severity] // 0) >= $t)
+                  | "\(.vulnerability.severity) \(.vulnerability.vulnId) in \(.component.group // "")\(if .component.group then ":" else "" end)\(.component.name):\(.component.version)" ]
+            | unique | .[]' <<< "${findings}")"
+          total="$(jq 'length' <<< "${findings}")"
+
+          {
+            echo "Dependency-Track project: ${DTRACK_URL%/}/projects/${uuid}"
+            echo "Unsuppressed findings: ${total}; FAIL policy violations: ${policy_fail}; fail-on: ${FAIL_ON}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "${blocking}" ]; then
+            printf "\n~~~\n%s\n~~~\n" "${blocking}" >> "$GITHUB_STEP_SUMMARY"
+            echo "${blocking}"
+            count="$(wc -l <<< "${blocking}" | tr -d ' ')"
+            decide block "${count} unsuppressed finding(s) at or above ${FAIL_ON}; fix them or record a VEX analysis in Dependency-Track"
+          fi
+          if [ "${policy_fail}" != "0" ]; then
+            decide block "${policy_fail} Dependency-Track policy violation(s) with state FAIL"
+          fi
+          decide approve "No unsuppressed findings at or above ${FAIL_ON} and no FAIL policy violations"
+
+      - name: Enforce the review decision
+        if: ${{ steps.review.outputs.decision != 'approve' }}
+        env:
+          REASON: ${{ steps.review.outputs.reason }}
+        run: |
+          echo "::error::Deployment blocked by review: ${REASON}"
+          exit 1
+
+  # ---------------------------------------------------------------------------
+  # 3. DEPLOY
+  #    Runs the host's forced command with the verified digest; never builds.
+  #    The job token (packages: read only) is passed on stdin so the host can
+  #    pull the private image; it expires when this job ends.
+  # ---------------------------------------------------------------------------
+  deploy:
+    needs: [verify, review]
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ inputs.environment }}
+    concurrency:
+      group: compose-deploy-${{ inputs.host }}-${{ inputs.app || github.event.repository.name }}
+      cancel-in-progress: false
+    permissions:
+      packages: read
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: ${{ needs.verify.outputs.image }}
+      APP: ${{ inputs.app || needs.verify.outputs.artifact_id }}
+      HOST: ${{ inputs.host }}
+      SSH_USER: ${{ inputs.ssh-user }}
+    outputs:
+      outcome: ${{ steps.deploy.outputs.outcome }}
+    steps:
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: ${{ inputs.host }}
+
+      - name: Deploy the verified image on the host, with health check and rollback
+        id: deploy
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          PULL_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "${DEPLOY_SSH_KEY}" ] || [ -z "${DEPLOY_SSH_KNOWN_HOSTS}" ]; then
+            echo "outcome=failed" >> "$GITHUB_OUTPUT"
+            echo "::error::Set DEPLOY_SSH_KEY and DEPLOY_SSH_KNOWN_HOSTS in the ${{ inputs.environment }} environment"
+            exit 1
+          fi
+          ssh_dir="${RUNNER_TEMP}/ssh"
+          install -d -m 700 "${ssh_dir}"
+          trap 'rm -rf "${ssh_dir}"' EXIT
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${ssh_dir}/key"
+          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${ssh_dir}/known_hosts"
+          chmod 600 "${ssh_dir}/key"
+
+          set +e
+          printf '%s\n' "${PULL_TOKEN}" | ssh -i "${ssh_dir}/key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="${ssh_dir}/known_hosts" \
+            -o ConnectTimeout=30 -o ServerAliveInterval=30 \
+            "${SSH_USER}@${HOST}" deploy "${APP}" "${IMAGE}" "${TAG}" | tee "${RUNNER_TEMP}/deploy.log"
+          status="${PIPESTATUS[1]}"
+          set -e
+
+          outcome="$(sed -n 's/^OUTCOME=//p' "${RUNNER_TEMP}/deploy.log" | tail -1)"
+          case "${status}:${outcome}" in
+            0:deployed) ;;
+            10:rolled_back) ;;
+            *) outcome=failed ;;
+          esac
+          echo "outcome=${outcome}" >> "$GITHUB_OUTPUT"
+          echo "${APP} ${TAG} on ${HOST}: ${outcome}" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${outcome}" != "deployed" ]; then
+            echo "::error::Deploy of ${APP} ${TAG} on ${HOST}: ${outcome} (ssh exit ${status})"
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------
+  # 4. REPORT
+  # ---------------------------------------------------------------------------
+  report:
+    needs: [verify, review, deploy]
+    if: ${{ always() && needs.verify.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version || inputs.tag }}
+      ARTIFACT_ID: ${{ needs.verify.outputs.artifact_id || github.event.repository.name }}
+      BOOT_VERSION: ${{ needs.verify.outputs.boot_version }}
+      PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+      VERIFY_RESULT: ${{ needs.verify.result }}
+      REVIEW_DECISION: ${{ needs.review.outputs.decision }}
+      REVIEW_REASON: ${{ needs.review.outputs.reason }}
+      DEPLOY_OUTCOME: ${{ needs.deploy.outputs.outcome }}
+      LIVE_URL: ${{ inputs.live-url }}
+      TARGET: ${{ inputs.target-name || inputs.host }}
+      CHRONICLE_DOMAIN: ${{ inputs.chronicle-domain }}
+      CHRONICLE_API_URL: ${{ secrets.CHRONICLE_API_URL }}
+      CHRONICLE_API_KEY: ${{ secrets.CHRONICLE_API_KEY }}
+    steps:
+      - name: Emit Chronicle event
+        run: |
+          if [ -z "${CHRONICLE_API_URL}" ] || [ -z "${CHRONICLE_API_KEY}" ]; then
+            echo "::warning::CHRONICLE_API_URL or CHRONICLE_API_KEY not set, skipping Chronicle event"
+            exit 0
+          fi
+
+          visibility=GITHUB_AUTH
+          if [ "${VERIFY_RESULT}" != "success" ]; then
+            event=DEPLOY_BLOCKED
+            summary="Deploy of ${ARTIFACT_ID} ${TAG} to ${TARGET} blocked: artifact verification failed"
+          elif [ "${REVIEW_DECISION}" != "approve" ]; then
+            event=DEPLOY_BLOCKED
+            summary="Deploy of ${ARTIFACT_ID} ${VERSION} to ${TARGET} blocked by review: ${REVIEW_REASON:-review did not complete}"
+          elif [ "${DEPLOY_OUTCOME}" = "deployed" ]; then
+            event=DEPLOYED
+            summary="Deployed ${ARTIFACT_ID} ${VERSION} to ${TARGET}"
+            visibility=PUBLIC
+            if [ "${PRERELEASE}" = "true" ]; then visibility=GITHUB_AUTH; fi
+          elif [ "${DEPLOY_OUTCOME}" = "rolled_back" ]; then
+            event=ROLLED_BACK
+            summary="Deploy of ${ARTIFACT_ID} ${VERSION} to ${TARGET} failed and was rolled back"
+          else
+            event=DEPLOY_FAILED
+            summary="Deploy of ${ARTIFACT_ID} ${VERSION} to ${TARGET} failed"
+          fi
+          summary="${summary:0:1000}"
+
+          h="$(printf '%s|%s|%s|%s|%s' "${GITHUB_REPOSITORY}" "${TAG}" "${TARGET}" "${GITHUB_RUN_ID}" "${event}" \
+            | sha256sum | cut -c1-32)"
+          id="${h:0:8}-${h:8:4}-${h:12:4}-${h:16:4}-${h:20:12}"
+
+          jq -n \
+            --arg id "${id}" \
+            --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg domain "${CHRONICLE_DOMAIN}" \
+            --arg repo "${GITHUB_REPOSITORY}" \
+            --arg summary "${summary}" \
+            --arg visibility "${visibility}" \
+            --arg event "${event}" \
+            --arg target "${TARGET}" \
+            --arg boot "${BOOT_VERSION}" \
+            --arg url "${LIVE_URL}" \
+            '{id: $id, timestamp: $ts, domain: $domain, repo: $repo, category: "LAUNCH",
+              summary: $summary, visibility: $visibility, source: "compose-deploy-verified",
+              details: {event: $event, foundation: $target,
+                        initialBootVersion: (if $boot == "" then null else $boot end),
+                        liveUrl: (if $url == "" then null else $url end)}}' > "${RUNNER_TEMP}/event.json"
+
+          echo "Chronicle: ${event} (${visibility}) ${summary}"
+          curl --fail-with-body -sS -X POST "${CHRONICLE_API_URL%/}/api/v1/events" \
+            -H "Content-Type: application/json" \
+            -H "X-Chronicle-Key: ${CHRONICLE_API_KEY}" \
+            --data @"${RUNNER_TEMP}/event.json"

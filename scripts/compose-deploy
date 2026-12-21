@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# compose-deploy: the only command a CI deploy key may run on a Docker Compose
+# host. Install it as the forced command of that key in ~/.ssh/authorized_keys:
+#
+#   command="/home/dashaun/.local/bin/compose-deploy --only sso-edge",from="100.64.0.0/10",restrict ssh-ed25519 AAAA... ci-deploy sso-edge
+#
+# The caller (compose-deploy-verified.yml) sends one line on stdin: a registry
+# token that can read the image (or an empty line for a public image). It is
+# only used for this pull, in a temporary Docker config.
+#
+#   deploy <app> <image-repo>@sha256:<digest> <tag>
+#
+# <app> selects ~/.config/compose-deploy/<app>.conf, which the host owner
+# writes. It is sourced and sets:
+#   COMPOSE_DIR      directory with compose.yaml and .env
+#   SERVICE          Compose service to replace
+#   IMAGE_VAR        variable in COMPOSE_DIR/.env that the service's image: uses
+#   IMAGE_REPO       the only image repository this app may run
+#   PLATFORM         expected os/arch of the image, for example linux/arm64
+#   DOCKER_HOST      optional, for example a rootless Docker socket
+#   HEALTH_CMD       optional bash check, retried until HEALTH_TIMEOUT; it gets
+#                    CONTAINER and DEPLOY_STARTED (RFC 3339) in its environment
+#   HEALTH_TIMEOUT   seconds, default 120
+#   SETTLE_SECONDS   seconds the container must keep running without a restart
+#                    after the check passes, default 30
+#
+# Exit codes: 0 deployed, 10 failed and rolled back, anything else failed.
+# The last line of output is OUTCOME=deployed|rolled_back|failed.
+set -euo pipefail
+
+conf_dir="${COMPOSE_DEPLOY_CONF:-${HOME}/.config/compose-deploy}"
+only=""
+if [ "${1:-}" = "--only" ]; then only="${2:-}"; shift 2; fi
+
+outcome() { echo "OUTCOME=$1"; exit "$2"; }
+die() { echo "compose-deploy: $*" >&2; outcome failed 1; }
+
+# A forced command gets the client's request in SSH_ORIGINAL_COMMAND; when run
+# by hand, take the arguments instead.
+read -r -a req <<< "${SSH_ORIGINAL_COMMAND:-$*}"
+[ "${#req[@]}" -eq 4 ] && [ "${req[0]}" = "deploy" ] || die "usage: deploy <app> <image>@sha256:<digest> <tag>"
+app="${req[1]}" ref="${req[2]}" tag="${req[3]}"
+
+[[ "${app}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "invalid app name"
+[ -z "${only}" ] || [ "${app}" = "${only}" ] || die "this key may only deploy ${only}"
+[[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || die "invalid tag"
+conf="${conf_dir}/${app}.conf"
+[ -f "${conf}" ] || die "no ${conf}"
+
+HEALTH_CMD="" HEALTH_TIMEOUT=120 SETTLE_SECONDS=30 PLATFORM=""
+# shellcheck source=/dev/null
+. "${conf}"
+: "${COMPOSE_DIR:?}" "${SERVICE:?}" "${IMAGE_VAR:?}" "${IMAGE_REPO:?}"
+[ -z "${DOCKER_HOST:-}" ] || export DOCKER_HOST
+[[ "${IMAGE_VAR}" =~ ^[A-Z_][A-Z0-9_]*$ ]] || die "invalid IMAGE_VAR"
+[[ "${ref}" =~ ^${IMAGE_REPO//./\\.}@sha256:[0-9a-f]{64}$ ]] || die "image must be ${IMAGE_REPO}@sha256:<digest>"
+
+env_file="${COMPOSE_DIR}/.env"
+compose=(docker compose --project-directory "${COMPOSE_DIR}")
+log="${conf_dir}/history.log"
+
+exec 9> "${conf_dir}/.${app}.lock"
+flock -w 600 9 || die "another deploy of ${app} is still running"
+
+IFS= read -r token || token=""
+docker_config="$(mktemp -d)"
+trap 'rm -rf "${docker_config}"' EXIT
+if [ -n "${token}" ]; then
+  printf '%s' "${token}" | DOCKER_CONFIG="${docker_config}" docker login "${IMAGE_REPO%%/*}" -u ci --password-stdin > /dev/null
+fi
+unset token
+echo "Pulling ${ref}"
+DOCKER_CONFIG="${docker_config}" docker pull -q "${ref}" > /dev/null || die "pull failed"
+rm -rf "${docker_config}"
+
+actual_platform="$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${ref}")"
+if [ -n "${PLATFORM}" ] && [ "${actual_platform}" != "${PLATFORM}" ]; then
+  die "image is ${actual_platform}, this host runs ${PLATFORM}"
+fi
+docker tag "${ref}" "${IMAGE_REPO}:${tag#v}"
+
+# Set IMAGE_VAR in .env in place, so its owner and mode (often 600) stay.
+current_value() { sed -n "s/^${IMAGE_VAR}=//p" "${env_file}" 2> /dev/null | tail -1; }
+set_value() {
+  local tmp; tmp="$(mktemp)"
+  if [ -n "$1" ]; then
+    { grep -v "^${IMAGE_VAR}=" "${env_file}" 2> /dev/null || true; echo "${IMAGE_VAR}=$1"; } > "${tmp}"
+  else
+    { grep -v "^${IMAGE_VAR}=" "${env_file}" 2> /dev/null || true; } > "${tmp}"
+  fi
+  cat "${tmp}" > "${env_file}"; rm -f "${tmp}"
+}
+
+container() { "${compose[@]}" ps -q "${SERVICE}" | head -1; }
+
+healthy() {
+  local started deadline cid restarts
+  started="$1"; deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
+  while :; do
+    cid="$(container)"
+    if [ -n "${cid}" ] && [ "$(docker inspect --format '{{.State.Running}}' "${cid}")" = "true" ]; then
+      if [ -z "${HEALTH_CMD}" ] || CONTAINER="${cid}" DEPLOY_STARTED="${started}" bash -c "${HEALTH_CMD}" > /dev/null 2>&1; then
+        break
+      fi
+    fi
+    [ "$(date +%s)" -lt "${deadline}" ] || { echo "health check did not pass within ${HEALTH_TIMEOUT}s"; return 1; }
+    sleep 5
+  done
+  restarts="$(docker inspect --format '{{.RestartCount}}' "${cid}")"
+  sleep "${SETTLE_SECONDS}"
+  if [ "$(docker inspect --format '{{.State.Running}} {{.RestartCount}}' "${cid}" 2> /dev/null)" != "true ${restarts}" ]; then
+    echo "container stopped or restarted within ${SETTLE_SECONDS}s"
+    return 1
+  fi
+}
+
+previous="$(current_value)"
+echo "Replacing ${SERVICE} (${IMAGE_VAR}=${previous:-<compose default>}) with ${ref} (${tag})"
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+set_value "${ref}"
+if "${compose[@]}" up -d --no-deps --pull never "${SERVICE}" && healthy "${started}"; then
+  echo "$(date -u +%FT%TZ) ${app} ${tag} ${ref} deployed" >> "${log}"
+  outcome deployed 0
+fi
+
+echo "Deploy of ${tag} failed; rolling back"
+docker logs --since "${started}" "$(container)" 2>&1 | tail -40 || true
+set_value "${previous}"
+if "${compose[@]}" up -d --no-deps --pull never "${SERVICE}" && healthy "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; then
+  echo "$(date -u +%FT%TZ) ${app} ${tag} ${ref} rolled_back" >> "${log}"
+  outcome rolled_back 10
+fi
+echo "$(date -u +%FT%TZ) ${app} ${tag} ${ref} failed" >> "${log}"
+outcome failed 1

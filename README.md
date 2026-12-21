@@ -48,3 +48,37 @@ jobs:
 ```
 
 Setup per app repository: create the GitHub Environment named by `environment` without required reviewers (it scopes the CF secrets and records deployment history), and give it `CF_API` plus either `CF_CLIENT_ID`/`CF_CLIENT_SECRET` (a UAA client scoped to the target space, preferred) or `CF_USERNAME`/`CF_PASSWORD`. `DTRACK_API_KEY` needs `VIEW_PORTFOLIO` and `VIEW_VULNERABILITY` in addition to the upload permissions the release uses. `CHRONICLE_API_URL` and `CHRONICLE_API_KEY` are repository or org secrets. The app name defaults to the Maven artifactId and must match an app in the manifest. For a CF API only reachable over Tailscale, set `cf-via-tailnet: true` and allow `tag:ci` to reach it in the tailnet ACL.
+
+### Docker Compose hosts
+
+- `.github/workflows/compose-deploy-verified.yml` is the counterpart of `cf-deploy-verified.yml` for apps that run under Docker Compose on a tailnet host, such as `sso-edge` on tetsube and `advisor-cloud` on kintsugi. The release must set `build-oci-image: true`.
+  1. `verify` checks the public release as above, resolves the GHCR image for the release version to a digest, checks its platform, and verifies that digest's provenance, pinned to the signer workflow, the calling repository, and `refs/tags/<tag>`.
+  2. `review` is the same Dependency-Track review.
+  3. `deploy` joins the tailnet and runs the host's `compose-deploy` command over SSH with the verified digest. The host pulls exactly that digest, sets the service's image variable in `.env`, recreates only that service, and runs its health check. If the check fails or the container restarts within the settle window, it restores the previous image.
+  4. `report` emits the same Chronicle events.
+
+The release workflow takes two inputs for these images. `build-runner: ubuntu-24.04-arm` builds an arm64 image, and `oci-build-command` replaces `pack build` with a repository command (for example `spring-boot:build-image` with extra buildpacks) that must produce `$IMAGE`.
+
+Caller:
+
+```yaml
+    uses: dashaun-cloud/.github/.github/workflows/compose-deploy-verified.yml@v1.4
+    permissions:
+      contents: read
+      attestations: read
+      packages: read
+    with:
+      tag: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+      host: <tailnet IP>
+      ssh-user: <host account>
+      platform: linux/arm64
+    secrets: inherit
+```
+
+Setup per host and app:
+
+1. Install [`scripts/compose-deploy`](scripts/compose-deploy) as `~/.local/bin/compose-deploy` on the host. Its header documents the config.
+2. Write `~/.config/compose-deploy/<app>.conf` with `COMPOSE_DIR`, `SERVICE`, `IMAGE_VAR`, `IMAGE_REPO`, `PLATFORM`, and a `HEALTH_CMD`. Make the service's `image:` read `${IMAGE_VAR:-<current image>}`.
+3. Generate an ed25519 key pair for the app. Add the public key to the host account's `~/.ssh/authorized_keys` as `command="$HOME/.local/bin/compose-deploy --only <app>",from="100.64.0.0/10",restrict ssh-ed25519 ...`. The key can then run only deploys of that app, from the tailnet, with no shell, PTY, or forwarding.
+4. In the app repository's `production` environment, set `DEPLOY_SSH_KEY` to the private key and `DEPLOY_SSH_KNOWN_HOSTS` to `ssh-keyscan -t ed25519 <tailnet IP>` (compare the fingerprint with the host's `/etc/ssh/ssh_host_ed25519_key.pub`).
+5. Allow `tag:ci` to reach `<host>:22` in the tailnet policy.
