@@ -345,6 +345,23 @@ jobs:
         if: ${{ inputs.build-oci-image }}
         uses: buildpacks/github-actions/setup-pack@06e250da5bb4ccb9a2103719a21d2a7f2252fe83 # v5.11.0
 
+      # spring-boot:build-image cannot export from the containerd image store,
+      # the default on GitHub's runners: "no suitable export target found".
+      - name: Use Docker's overlay2 image store
+        if: ${{ inputs.build-oci-image && inputs.oci-build-command != '' }}
+        run: |
+          config=/etc/docker/daemon.json
+          sudo mkdir -p /etc/docker
+          if [ ! -s "${config}" ]; then echo '{}' | sudo tee "${config}" > /dev/null; fi
+          jq '.features["containerd-snapshotter"] = false' "${config}" > "${RUNNER_TEMP}/daemon.json"
+          sudo cp "${RUNNER_TEMP}/daemon.json" "${config}"
+          sudo systemctl restart docker
+          driver="$(docker info --format '{{.Driver}}')"
+          if [ "${driver}" != overlay2 ]; then
+            echo "::error::Docker uses ${driver}, expected overlay2"
+            exit 1
+          fi
+
       - name: Build OCI image with Cloud Native Buildpacks and extract SBOM
         id: oci
         if: ${{ inputs.build-oci-image }}
