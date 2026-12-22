@@ -19,7 +19,9 @@
 #   PLATFORM         expected os/arch of the image, for example linux/arm64
 #   DOCKER_HOST      optional, for example a rootless Docker socket
 #   HEALTH_CMD       optional bash check, retried until HEALTH_TIMEOUT; it gets
-#                    CONTAINER and DEPLOY_STARTED (RFC 3339) in its environment
+#                    CONTAINER and DEPLOY_STARTED (RFC 3339) in its environment.
+#                    DEPLOY_STARTED is when the container started, which is
+#                    before this deploy if that version was already running
 #   HEALTH_TIMEOUT   seconds, default 120
 #   SETTLE_SECONDS   seconds the container must keep running without a restart
 #                    after the check passes, default 30
@@ -95,10 +97,13 @@ container() { "${compose[@]}" ps -q "${SERVICE}" | head -1; }
 
 healthy() {
   local started deadline cid restarts
-  started="$1"; deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
+  deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
   while :; do
     cid="$(container)"
     if [ -n "${cid}" ] && [ "$(docker inspect --format '{{.State.Running}}' "${cid}")" = "true" ]; then
+      # Compose keeps a container that already runs this version, so its
+      # startup log can be older than this deploy.
+      started="$(docker inspect --format '{{.State.StartedAt}}' "${cid}")"
       if [ -z "${HEALTH_CMD}" ] || CONTAINER="${cid}" DEPLOY_STARTED="${started}" bash -c "${HEALTH_CMD}" > /dev/null 2>&1; then
         break
       fi
@@ -118,7 +123,7 @@ previous="$(current_value)"
 echo "Replacing ${SERVICE} (${IMAGE_VAR}=${previous:-<compose default>}) with ${ref} (${tag})"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 set_value "${ref}"
-if "${compose[@]}" up -d --no-deps --pull never "${SERVICE}" && healthy "${started}"; then
+if "${compose[@]}" up -d --no-deps --pull never "${SERVICE}" && healthy; then
   echo "$(date -u +%FT%TZ) ${app} ${tag} ${ref} deployed" >> "${log}"
   outcome deployed 0
 fi
@@ -126,7 +131,7 @@ fi
 echo "Deploy of ${tag} failed; rolling back"
 docker logs --since "${started}" "$(container)" 2>&1 | tail -40 || true
 set_value "${previous}"
-if "${compose[@]}" up -d --no-deps --pull never "${SERVICE}" && healthy "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; then
+if "${compose[@]}" up -d --no-deps --pull never "${SERVICE}" && healthy; then
   echo "$(date -u +%FT%TZ) ${app} ${tag} ${ref} rolled_back" >> "${log}"
   outcome rolled_back 10
 fi
