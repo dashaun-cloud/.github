@@ -34,7 +34,7 @@ permissions: {}
 jobs:
   deploy:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
-    uses: dashaun-cloud/.github/.github/workflows/cf-deploy-verified.yml@v1.3
+    uses: dashaun-cloud/.github/.github/workflows/cf-deploy-verified.yml@v1.5
     permissions:
       contents: read
       attestations: read
@@ -42,10 +42,10 @@ jobs:
       tag: ${{ inputs.tag || github.event.workflow_run.head_branch }}
       environment: production
       foundation: tetsube
-      cf-org: <org>
-      cf-space: <space>
     secrets: inherit
 ```
+
+`github.com/<org>/<repo>` deploys to `cf target -o <org> -s prod`. Set `cf-org` or `cf-space` only for an exception. The org and space must exist on the foundation. `secrets: inherit` works only inside the `dashaun-cloud` organization, so callers in other organizations pass each secret by name.
 
 Setup per app repository: create the GitHub Environment named by `environment` without required reviewers (it scopes the CF secrets and records deployment history), and give it `CF_API` plus either `CF_CLIENT_ID`/`CF_CLIENT_SECRET` (a UAA client scoped to the target space, preferred) or `CF_USERNAME`/`CF_PASSWORD`. `DTRACK_API_KEY` needs `VIEW_PORTFOLIO` and `VIEW_VULNERABILITY` in addition to the upload permissions the release uses. `CHRONICLE_API_URL` and `CHRONICLE_API_KEY` are repository or org secrets. The app name defaults to the Maven artifactId and must match an app in the manifest. For a CF API only reachable over Tailscale, set `cf-via-tailnet: true` and allow `tag:ci` to reach it in the tailnet ACL.
 

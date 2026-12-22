@@ -57,13 +57,15 @@ on:
         type: string
         default: "tetsube"
       cf-org:
-        description: "Cloud Foundry org"
-        required: true
+        description: "Cloud Foundry org; defaults to the GitHub organization, so github.com/dashaun-ai deploys to dashaun-ai"
+        required: false
         type: string
+        default: ""
       cf-space:
         description: "Cloud Foundry space"
-        required: true
+        required: false
         type: string
+        default: "prod"
       app-name:
         description: "Cloud Foundry app name; defaults to the Maven artifactId"
         required: false
@@ -415,7 +417,7 @@ jobs:
       name: ${{ inputs.environment }}
       url: ${{ steps.push.outputs.live_url }}
     concurrency:
-      group: cf-deploy-${{ github.repository }}-${{ inputs.environment }}-${{ inputs.cf-org }}-${{ inputs.cf-space }}
+      group: cf-deploy-${{ github.repository }}-${{ inputs.environment }}-${{ inputs.cf-org || github.repository_owner }}-${{ inputs.cf-space }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -426,7 +428,7 @@ jobs:
       EXPECTED_JAR_SHA256: ${{ needs.verify.outputs.jar_sha256 }}
       APP_NAME: ${{ inputs.app-name || needs.verify.outputs.artifact_id }}
       MANIFEST_PATH: ${{ inputs.manifest-path }}
-      CF_ORG: ${{ inputs.cf-org }}
+      CF_ORG: ${{ inputs.cf-org || github.repository_owner }}
       CF_SPACE: ${{ inputs.cf-space }}
       FOUNDATION: ${{ inputs.foundation }}
       HEALTH_PATH: ${{ inputs.health-path }}

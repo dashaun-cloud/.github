@@ -89,12 +89,13 @@ Any meaningful change—upgrade, security scan/patch, restage, feature launch, o
   3. Build packaging with CycloneDX SBOM generation confirmed
 - **Small, focused PRs:** One upgrade, one feature module, or one fix per PR. Include a crisp summary describing *what changed*, *why*, and *how it was verified*.
 - **Graceful failure:** If a Milestone/RC or EA JVM upgrade breaks a recipe or test, do **not** suppress tests or bypass boundary checks. Capture the failing stack trace, mark visibility as `GITHUB_AUTH` if it reveals an unreleased regression, and open a draft PR / issue for human review.
-- **One release tagger:** Only the Advisor Cloud traffic cop (`dashaun-cloud/advisor-cloud`) creates release tags for application repositories. It verifies each new `main` commit with a temporary CF deployment and then pushes the next patch tag. Agents and people merge to `main` and never push `v*` tags. To re-run a release or deploy for an existing tag, use the `workflow_dispatch` input of `release.yml` or `deploy.yml`. The `v1.x` tags of this `.github` repository version the reusable workflows and are cut by whoever changes them.
+- **One release tagger:** Only Advisor Promote, the release job of Advisor Cloud (`dashaun-cloud/advisor-cloud`), creates release tags for application repositories. It verifies each new `main` commit with a temporary CF deployment and then pushes the next patch tag. Agents and people merge to `main` and never push `v*` tags. To re-run a release or deploy for an existing tag, use the `workflow_dispatch` input of `release.yml` or `deploy.yml`. The `v1.x` tags of this `.github` repository version the reusable workflows and are cut by whoever changes them.
 
 ---
 
 ## 6. Cloud Foundry Deployment Standards (`manifest.yml`)
 - Include `manifest.yml` at the repo root.
+- `github.com/<org>/<repo>` deploys to the CF org with the same name, space `prod` (`cf target -o <org> -s prod`). `cf-deploy-verified.yml` uses that by default since `v1.5`.
 - Enable zero-downtime rolling deployments and Actuator-backed HTTP health checks (`health-check-type: http`, `health-check-http-endpoint: /actuator/health/readiness`).
 - Never hardcode credentials, routes for private spaces, or API keys—bind services via Cloud Foundry service instances or environment variables.
 - Keep apps stateless where possible; externalize state to bound PostgreSQL/Redis services.
