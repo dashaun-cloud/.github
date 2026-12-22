@@ -23,7 +23,7 @@ See [Advisor Cloud](https://github.com/dashaun-cloud/advisor-cloud) and the [Sof
 - `.github/workflows/cf-deploy-verified.yml` deploys a release to Cloud Foundry with no human in the loop, so agents can ship. Every gate is automated and fails closed:
   1. `verify` (no CF credentials) checks `SHA256SUMS`, fetches the JAR from Nexus, verifies provenance and SBOM attestations pinned to the signer workflow, the calling repository, and `refs/tags/<tag>`, and compares the embedded SBOM with the public one.
   2. `review` (Dependency-Track key only) blocks the deploy on unsuppressed findings at or above `fail-on` (default `critical`), on FAIL policy violations, or when Dependency-Track has not analyzed the latest SBOM upload within `dtrack-wait-seconds`. To unblock a false positive, record a VEX analysis in Dependency-Track; the review honors suppressions.
-  3. `deploy` pushes that same JAR with `--strategy rolling` and the manifest from the release tag, then checks `health-path` on the app's route. If the push or the health check fails, it cancels the deployment and rolls back to the previously deployed revision. It labels the app with the release tag and annotates it with the JAR digest and run URL.
+  3. `deploy` pushes that same JAR with `--strategy rolling` and the manifest from the release tag, then checks `health-path` on the app's first public route. An app with only internal routes must have `health-check-type: http` in its manifest, and the platform's own check decides. If the push or the health check fails, it cancels the deployment and rolls back to the previously deployed revision. It labels the app with the release tag and annotates it with the JAR digest and run URL.
   4. `report` always emits a Chronicle `LAUNCH` event: `DEPLOYED` (public) or `DEPLOY_BLOCKED`, `DEPLOY_FAILED`, `ROLLED_BACK` (`GITHUB_AUTH`).
 
 Calling the deploy workflow from an app repository, both automatically after each successful release and on demand (`gh workflow run deploy -f tag=v1.2.3`, which is how agents redeploy or roll forward):
@@ -44,7 +44,7 @@ permissions: {}
 jobs:
   deploy:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch, 'v')) }}
-    uses: dashaun-cloud/.github/.github/workflows/cf-deploy-verified.yml@v1.5
+    uses: dashaun-cloud/.github/.github/workflows/cf-deploy-verified.yml@v1.8
     permissions:
       contents: read
       attestations: read

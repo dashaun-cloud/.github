@@ -92,7 +92,7 @@ on:
         type: boolean
         default: false
       health-path:
-        description: "Path checked on the app's first route after the push; empty skips the check"
+        description: "Path checked on the app's first public route after the push; empty skips the check. Apps with only internal routes need an http health check in the manifest instead"
         required: false
         type: string
         default: "/actuator/health"
@@ -534,14 +534,23 @@ jobs:
           echo "Currently deployed revision: ${prev_revision:-none}"
 
           healthy() {
-            local guid url code attempt
+            local guid internal url code attempt check
             guid="$(cf app "${APP_NAME}" --guid)"
-            url="$(cf curl "/v3/apps/${guid}/routes" | jq -r '.resources[0].url // empty')"
+            # Internal routes such as apps.internal cannot be reached from here.
+            internal="$(cf curl "/v3/domains?per_page=5000" | jq -c '[.resources[] | select(.internal) | .guid]')"
+            url="$(cf curl "/v3/apps/${guid}/routes" | jq -r --argjson internal "${internal}" '
+              [.resources[] | select([.relationships.domain.data.guid] | inside($internal) | not) | .url][0] // empty')"
             if [ -n "${url}" ]; then
               echo "live_url=https://${url}" >> "$GITHUB_OUTPUT"
             fi
             if [ -z "${HEALTH_PATH}" ] || [ -z "${url}" ]; then
-              echo "No route or health path; relying on the platform health check"
+              # The rolling push already waited for the platform health check, which only counts when it asks over HTTP.
+              check="$(cf curl "/v3/apps/${guid}/processes/web" | jq -r '.health_check.type // empty')"
+              if [ -n "${HEALTH_PATH}" ] && [ "${check}" != "http" ]; then
+                echo "No public route, and the platform health check is '${check}' instead of http"
+                return 1
+              fi
+              echo "No public route or health path; relying on the platform health check"
               return 0
             fi
             url="https://${url%/}/${HEALTH_PATH#/}"
