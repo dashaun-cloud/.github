@@ -122,6 +122,10 @@ jobs:
       JAVA_VERSION: ${{ inputs.java-version }}
       BUILD_OCI_IMAGE: ${{ inputs.build-oci-image }}
       PACK_BUILDER: ${{ inputs.pack-builder }}
+      # Fetch dependency POMs in parallel. Maven 3.9 asks for them one at a time
+      # by default, which is slow because the Nexus group checks the enterprise
+      # repositories before Maven Central. Sources and results stay the same.
+      MAVEN_OPTS: -Daether.dependencyCollector.impl=bf
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
