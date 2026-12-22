@@ -57,7 +57,7 @@ Setup per app repository: create the GitHub Environment named by `environment` w
   3. `deploy` joins the tailnet and runs the host's `compose-deploy` command over SSH with the verified digest. The host pulls exactly that digest, sets the service's image variable in `.env`, recreates only that service, and runs its health check. If the check fails or the container restarts within the settle window, it restores the previous image.
   4. `report` emits the same Chronicle events.
 
-The release workflow takes two inputs for these images. `build-runner: ubuntu-24.04-arm` builds an arm64 image, and `oci-build-command` replaces `pack build` with a repository command (for example `spring-boot:build-image` with extra buildpacks) that must produce `$IMAGE`.
+The release workflow takes two inputs for these images. `build-runner: ubuntu-24.04-arm` builds an arm64 image, and `oci-build-command` replaces `pack build` with a repository command (for example `spring-boot:build-image` with extra buildpacks) that must produce `$IMAGE`. For such a command, the workflow (from `v1.6`) switches Docker to the overlay2 image store first, because `spring-boot:build-image` cannot export from the containerd store that GitHub's runners use by default.
 
 Caller:
 
