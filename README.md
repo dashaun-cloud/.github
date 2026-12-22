@@ -7,6 +7,16 @@ Organization profile for [github.com/dashaun-cloud](https://github.com/dashaun-c
 
 To rebuild after the lab changes, run `./scripts/build-svgs.sh` with the `jbake-sources` checkout next to this repository (or set `SITE`).
 
+## Software Factory status
+
+Advisor Loop proposes Spring upgrades. Advisor Verify tests changes against their current target in temporary Cloud Foundry deployments. Advisor Promote evaluates tested GitHub pull requests and is the sole release tagger for managed application repositories. After a successful tagged release, each onboarded repository calls the workflow for its production platform.
+
+- **Running:** Chronicle deploys through the Cloud Foundry workflow. Advisor Cloud has deployed through the Docker Compose workflow. Both use signed release artifacts and Dependency-Track review.
+- **In progress:** Confirming the SSO edge rollout through the Compose workflow, improving review evidence, and onboarding production deploy callers in the other managed GitHub organizations.
+- **Roadmap:** Turn Dependency-Track findings into issues and targeted remediation proposals.
+
+See [Advisor Cloud](https://github.com/dashaun-cloud/advisor-cloud) and the [Software Factory walkthrough](https://dashaun.cloud/software-factory.html).
+
 ## Reusable workflows
 
 - `.github/workflows/slsa-maven-release.yml` builds, attests, and publishes a release (SLSA Build Level 3). The JAR goes to tetsube Nexus, and the public GitHub Release carries the SBOM, VEX, provenance bundle, and `SHA256SUMS`.

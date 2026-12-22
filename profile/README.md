@@ -56,11 +56,17 @@ Public traffic arrives through an outbound-only Cloudflare Tunnel, so the home n
 
 The current model list is on the [AI Infrastructure page](https://dashaun.cloud/environments/ai-infrastructure.html) and in [models.json](https://dashaun.cloud/data/models.json).
 
+## Software Factory
+
+Advisor Loop proposes one Spring upgrade step at a time. Advisor Verify tests each change with a temporary Cloud Foundry deployment. Advisor Promote evaluates tested GitHub pull requests and creates the release tag for a verified default-branch commit. A reusable GitHub Actions workflow produces signed release evidence, and production workflows check provenance and Dependency-Track before deploying to Cloud Foundry or Docker Compose. Chronicle records deployment outcomes.
+
+Read the [Software Factory walkthrough](https://dashaun.cloud/software-factory.html).
+
 ## Roadmap
 
-- **Live today:** the Automation Environment and KIND cluster, multi-domain Cloud Foundry, AgentGateway with mixed AI hardware, durable Grafana LGTM, and SonarQube CE with private SSO.
-- **In progress:** vCenter and storage wiring for the NUC failure domain, ESXi 8 bring-up for the K11 failure domain, and the dashaun.cloud showcase itself.
-- **Next:** Cloud Foundry across both failure domains, an active-active GemFire data plane, and a continuous remediation and migration control plane.
+- **Live today:** the Automation Environment and KIND cluster, multi-domain Cloud Foundry, AgentGateway with mixed AI hardware, durable Grafana LGTM, SonarQube CE with private SSO, and the Software Factory.
+- **In progress:** vCenter and storage wiring for the NUC failure domain, ESXi 8 bring-up for the K11 failure domain, and wider verified deployment and pull request review coverage.
+- **Next:** Cloud Foundry across both failure domains, an active-active GemFire data plane, and remediation proposals driven by Dependency-Track findings.
 - **Later:** KEDA scale to zero, live reference implementations across the Spring portfolio, and automated chaos demos that evacuate a whole failure domain.
 
 Follow along on the [project roadmap](https://dashaun.cloud/roadmap.html).
@@ -70,10 +76,10 @@ Follow along on the [project roadmap](https://dashaun.cloud/roadmap.html).
 | Repository | What it does |
 | --- | --- |
 | [dashaun-cloud.github.io](https://github.com/dashaun-cloud/dashaun-cloud.github.io) | The baked static site published to [dashaun.cloud](https://dashaun.cloud) by GitHub Actions |
-| [github-shared-pipelines](https://github.com/dashaun-cloud/github-shared-pipelines) | Shared GitHub Actions CI workflow used across repositories |
-| [javagrunt-automation-github-app](https://github.com/dashaun-cloud/javagrunt-automation-github-app) | GitHub App that opens a pull request adding the shared CI workflow when it is installed on a repository |
-| [local-nexus-proxy-cache](https://github.com/dashaun-cloud/local-nexus-proxy-cache) | Docker Compose setup for a local Sonatype Nexus proxy that caches Maven dependencies |
-| [concourse-pipelines](https://github.com/dashaun-cloud/concourse-pipelines) | Centralized Concourse CI pipelines from earlier iterations of the lab |
+| [.github](https://github.com/dashaun-cloud/.github) | Organization profile and reusable release and verified deploy workflows |
+| [advisor-cloud](https://github.com/dashaun-cloud/advisor-cloud) | Advisor Loop, Verify, and Promote |
+| [dashaun-cloud-core](https://github.com/dashaun-cloud/dashaun-cloud-core) | Chronicle, the fleet's live event record on Cloud Foundry |
+| [sso-edge](https://github.com/dashaun-cloud/sso-edge) | Identity-aware edge for the private artifact repository, with a verified Compose deploy workflow |
 
 ## FAQ
 
