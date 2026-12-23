@@ -17,6 +17,10 @@ Advisor Loop proposes Spring upgrades. Advisor Verify tests changes against thei
 
 See [Advisor Cloud](https://github.com/dashaun-cloud/advisor-cloud) and the [Software Factory walkthrough](https://dashaun.cloud/software-factory.html).
 
+## Fleet inventory
+
+[`fleet.yaml`](fleet.yaml) is the central inventory of Java repositories in `dashaun-group`, `dashaun-ai`, and `dashaun-cloud`. Each entry records the deployment target (`cloud-foundry`, `compose`, `host`, `cli`, or `library`), the deployment settings, and whether release, deploy, Dependency-Track, and SonarQube automation is active, pending, or blocked. Update it when a repository is onboarded or its target changes.
+
 ## Reusable workflows
 
 - `.github/workflows/slsa-maven-release.yml` builds, attests, and publishes a release (SLSA Build Level 3). The JAR goes to tetsube Nexus, and the public GitHub Release carries the SBOM, VEX, provenance bundle, and `SHA256SUMS`.

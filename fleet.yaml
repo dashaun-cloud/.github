@@ -1,0 +1,516 @@
+# Central inventory of the dashaun-cloud Software Factory Java fleet.
+#
+# This file answers two questions for every Java repository:
+#   1. What gets deployed and how (Cloud Foundry, Docker Compose, host, CLI, library)?
+#   2. Which parts of the CRCM pipeline are active, pending, or blocked?
+#
+# Target types:
+#   cloud-foundry  release JAR deployed with cf-deploy-verified.yml
+#   compose        release OCI image deployed with compose-deploy-verified.yml
+#   host           deployed to a host by a non-Compose script (needs a host workflow)
+#   cli            runs on a laptop or workstation; no deployment
+#   library        published artifact; no deployment
+#
+# Status:
+#   active         release and deploy are wired end to end
+#   pending        public repository, onboarding not finished
+#   private-blocked  private repository; deferred on GitHub Free
+#   legacy         superseded or not planned for automation
+
+schema: 1
+updated: "2026-12-22"
+
+orgs:
+  dashaun-group:
+    domain: dashaun.group
+    cloud-foundry:
+      foundation: tetsube
+      org: dashaun-group
+      space: prod
+  dashaun-ai:
+    domain: dashaun.ai
+    cloud-foundry:
+      foundation: tetsube
+      org: dashaun-ai
+      space: prod
+  dashaun-cloud:
+    domain: dashaun.cloud
+    cloud-foundry:
+      foundation: tetsube
+      org: dashaun-cloud
+      space: prod
+
+hosts:
+  kintsugi:
+    tailnet-ip: 100.105.149.44
+    ssh-user: dashaun
+    platform: linux/amd64
+  tetsube:
+    tailnet-ip: 100.126.251.110
+    ssh-user: dashaun
+    platform: linux/arm64
+  yokoten:
+    ssh-user: dashaun
+    platform: linux/amd64
+
+# Advisor Cloud watches all three GitHub organizations.
+# SonarQube analysis is informational on main; see the Software Factory plan.
+repositories:
+  # ---------------------------------------------------------------------------
+  # dashaun-group: public Cloud Foundry services, all live in dashaun-group/prod
+  # ---------------------------------------------------------------------------
+  - repo: dashaun-group/api-gateway
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: api-gateway
+      manifest: manifest.yml
+      health-path: /actuator/health
+      route: api-gateway.dashaun.group
+      internal: false
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal fails because Spring Cloud 2022 requires Spring Boot 3."
+
+  - repo: dashaun-group/claims-service
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: claims-service
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  - repo: dashaun-group/customer-service
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: customer-service
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  - repo: dashaun-group/eureka-server
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: eureka-server
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  - repo: dashaun-group/payment-service
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: payment-service
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  - repo: dashaun-group/policy-service
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: policy-service
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  - repo: dashaun-group/quote-service
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: quote-service
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  - repo: dashaun-group/underwriting-service
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: underwriting-service
+      manifest: manifest.yml
+      health-path: /actuator/health
+      internal: true
+    automation:
+      release: pending
+      deploy: pending
+      dependency-track: gate
+      sonarqube: inform
+    status: pending
+    notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
+
+  # ---------------------------------------------------------------------------
+  # dashaun-ai: public repositories
+  # ---------------------------------------------------------------------------
+  - repo: dashaun-ai/sashizu
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: sashizu
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: true
+    automation:
+      release: active
+      deploy: active
+      dependency-track: gate
+      sonarqube: inform
+    status: active
+    notes: "Live in dashaun-ai/prod (v0.1.5). Internal route only; first automated dashaun-ai app."
+
+  - repo: dashaun-ai/sekisho-client
+    visibility: public
+    workload: library
+    target:
+      type: library
+    automation:
+      release: pending
+      deploy: none
+      dependency-track: track
+      sonarqube: inform
+    status: pending
+    notes: "Spring AI client-credentials library; not on Maven Central yet. No deployment."
+
+  - repo: dashaun-ai/kirinuki
+    visibility: public
+    workload: cli
+    target:
+      type: cli
+    automation:
+      release: pending
+      deploy: none
+      dependency-track: track
+      sonarqube: inform
+    status: pending
+    notes: "Local video clipping app with Dockerfile and docker-compose.yml. Runs on a laptop; no deployed environment."
+
+  - repo: dashaun-ai/tegata
+    visibility: public
+    workload: cli
+    target:
+      type: cli
+    automation:
+      release: pending
+      deploy: none
+      dependency-track: track
+      sonarqube: inform
+    status: pending
+    notes: "Worked example run locally with spring-boot:run against Sekisho. No deployment."
+
+  # ---------------------------------------------------------------------------
+  # dashaun-cloud
+  # ---------------------------------------------------------------------------
+  - repo: dashaun-cloud/advisor-cloud
+    visibility: public
+    workload: service
+    target:
+      type: compose
+      host: kintsugi
+      app: advisor-cloud
+      platform: linux/amd64
+    automation:
+      release: active
+      deploy: active
+      dependency-track: gate
+      sonarqube: inform
+    status: active
+    notes: "v0.1.8 live on kintsugi. Compose deploy via compose-deploy-verified.yml v1.4. No HTTP server."
+
+  - repo: dashaun-cloud/dashaun-cloud-core
+    visibility: public
+    workload: service
+    target:
+      type: cloud-foundry
+      app: dashaun-cloud-core
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: active
+      deploy: active
+      dependency-track: gate
+      sonarqube: inform
+    status: active
+    notes: "v0.1.5 live in dashaun-cloud/prod. CF deploy via cf-deploy-verified.yml."
+
+  - repo: dashaun-cloud/sso-edge
+    visibility: public
+    workload: service
+    target:
+      type: compose
+      host: tetsube
+      app: sso-edge
+      platform: linux/arm64
+    automation:
+      release: active
+      deploy: active
+      dependency-track: gate
+      sonarqube: inform
+    status: active
+    notes: "v0.1.2 live in the tetsube Nexus Compose stack. Compose deploy via compose-deploy-verified.yml v1.4."
+
+  - repo: dashaun-cloud/red-team-blue-team
+    visibility: private
+    workload: cli
+    target:
+      type: cli
+    automation:
+      release: blocked
+      deploy: none
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Standalone Spring Modulith CLI run from a laptop. Private repository; deferred on GitHub Free."
+
+  # ---------------------------------------------------------------------------
+  # dashaun-ai: private repositories, deferred for now
+  # ---------------------------------------------------------------------------
+  - repo: dashaun-ai/inkan
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: inkan
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Live in dashaun-ai/prod. Default branch is codex/extract-inkan."
+
+  - repo: dashaun-ai/musubi
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: musubi
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Live in dashaun-ai/prod. Default branch is codex/extract-musubi. Manifest contains ((...)) placeholders."
+
+  - repo: dashaun-ai/kinko
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: kinko-broker
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Live as kinko-broker in dashaun-ai/prod. Manifest contains ((...)) placeholders."
+
+  - repo: dashaun-ai/sekisho
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: sekisho
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Live in dashaun-ai/prod."
+
+  - repo: dashaun-ai/karakuri
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: karakuri
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Live in dashaun-ai/prod. CF manifest lives in kansei-platform and kansei-iteration02, not in this repository."
+
+  - repo: dashaun-ai/eizo
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: eizo
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: true
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Not currently running. CF manifest lives in kansei-platform. Confirm CF as the target."
+
+  - repo: dashaun-ai/shikigami
+    visibility: private
+    workload: service
+    target:
+      type: host
+      host: yokoten
+      app: yokoten-browser-mcp
+      service: yokoten-browser-mcp.service
+      deploy-script: deploy/deploy.sh
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Spring Boot MCP server deployed to a systemd user service on yokoten. A host deploy workflow is not implemented yet."
+
+  - repo: dashaun-ai/madoguchi
+    visibility: private
+    workload: cli
+    target:
+      type: cli
+    automation:
+      release: blocked
+      deploy: none
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Brave extension, native messaging host, and local MCP server installed on a laptop. Default branch is codex/kansei-v3-live-hardening."
+
+  - repo: dashaun-ai/kura
+    visibility: private
+    workload: cli
+    target:
+      type: cli
+    automation:
+      release: blocked
+      deploy: none
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Local Obsidian MCP server. No deployment."
+
+  - repo: dashaun-ai/koubou
+    visibility: private
+    workload: cli
+    target:
+      type: cli
+    automation:
+      release: blocked
+      deploy: none
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Local workshop MCP server for repositories and worktrees. No deployment."
+
+  - repo: dashaun-ai/omote-protocol
+    visibility: private
+    workload: library
+    target:
+      type: library
+    automation:
+      release: blocked
+      deploy: none
+      dependency-track: blocked
+      sonarqube: blocked
+    status: private-blocked
+    notes: "Shared wire contract. Existing release workflow publishes to GitHub Packages on v3.* tags. Default branch is codex/extract-omote-protocol."
+
+  - repo: dashaun-ai/kansei-iteration02
+    visibility: private
+    workload: service
+    target:
+      type: cloud-foundry
+      app: kansei
+      manifest: manifest.yml
+      health-path: /actuator/health/readiness
+      internal: false
+    automation:
+      release: blocked
+      deploy: blocked
+      dependency-track: blocked
+      sonarqube: blocked
+    status: legacy
+    notes: "Legacy multi-module reactor (inkan, sekisho, kansei, ...). Its manifest overlaps extracted repositories; retire it or freeze it before onboarding."
+
+# Not listed: non-Java repositories such as okite, kansei-platform, shitsuji,
+# openwebui-cloudfoundry-tetsube, truesource-hub-tetsube, jbake-sources, .github,
+# the GitHub Pages sites, and prototype or demo repositories.
