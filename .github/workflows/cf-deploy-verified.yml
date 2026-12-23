@@ -691,12 +691,13 @@ jobs:
             --arg summary "${summary}" \
             --arg visibility "${visibility}" \
             --arg event "${event}" \
+            --arg version "${VERSION}" \
             --arg foundation "${FOUNDATION}" \
             --arg boot "${BOOT_VERSION}" \
             --arg url "${LIVE_URL}" \
             '{id: $id, timestamp: $ts, domain: $domain, repo: $repo, category: "LAUNCH",
               summary: $summary, visibility: $visibility, source: "cf-deploy-verified",
-              details: {event: $event, foundation: $foundation,
+              details: {event: $event, version: $version, foundation: $foundation,
                         initialBootVersion: (if $boot == "" then null else $boot end),
                         liveUrl: (if $url == "" then null else $url end)}}' > "${RUNNER_TEMP}/event.json"
 

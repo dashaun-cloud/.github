@@ -473,12 +473,13 @@ jobs:
             --arg summary "${summary}" \
             --arg visibility "${visibility}" \
             --arg event "${event}" \
+            --arg version "${VERSION}" \
             --arg target "${TARGET}" \
             --arg boot "${BOOT_VERSION}" \
             --arg url "${LIVE_URL}" \
             '{id: $id, timestamp: $ts, domain: $domain, repo: $repo, category: "LAUNCH",
               summary: $summary, visibility: $visibility, source: "compose-deploy-verified",
-              details: {event: $event, foundation: $target,
+              details: {event: $event, version: $version, foundation: $target,
                         initialBootVersion: (if $boot == "" then null else $boot end),
                         liveUrl: (if $url == "" then null else $url end)}}' > "${RUNNER_TEMP}/event.json"
 
