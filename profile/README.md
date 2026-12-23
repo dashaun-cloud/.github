@@ -52,7 +52,7 @@ Public traffic arrives through an outbound-only Cloudflare Tunnel, so the home n
 | NVIDIA GeForce RTX 5090 | vLLM | Low-latency vision-language and coding inference for live demos |
 | AMD Ryzen AI Max+ PRO (Radeon 8065S) | vLLM on ROCm | High-capacity mixture-of-experts models |
 | Apple Silicon (M-Series) | Ollama with MLX | Quiet local inference for thinking, vision, tool calling, and embeddings |
-| NVIDIA GeForce RTX 4090 | ComfyUI with Spring AI MCP | Image, audio, and video generation |
+| NVIDIA GeForce RTX 4090 Laptop | vLLM | Fast open-weight inference (gpt-oss-20b) with tool calling and reasoning |
 
 The current model list is on the [AI Infrastructure page](https://dashaun.cloud/environments/ai-infrastructure.html) and in [models.json](https://dashaun.cloud/data/models.json).
 
@@ -111,4 +111,4 @@ Yes. Most of the stack is open source you can run at home: KIND, Cloud Foundry (
 
 The site publishes its content as JSON for tools and AI agents: [topology.json](https://dashaun.cloud/data/topology.json), [models.json](https://dashaun.cloud/data/models.json), [roadmap.json](https://dashaun.cloud/data/roadmap.json), and [gallery.json](https://dashaun.cloud/data/gallery.json). A summary for language models lives at [dashaun.cloud/llms.txt](https://dashaun.cloud/llms.txt).
 
-<sub>Last updated 2026-12-15. Explore the live lab at <a href="https://dashaun.cloud">dashaun.cloud</a>, see the <a href="https://dashaun.cloud/gallery.html">hardware gallery</a>, or read <a href="https://dashaun.cloud/about.html">why this lab exists</a>.</sub>
+<sub>Last updated 2026-12-23. Explore the live lab at <a href="https://dashaun.cloud">dashaun.cloud</a>, see the <a href="https://dashaun.cloud/gallery.html">hardware gallery</a>, or read <a href="https://dashaun.cloud/about.html">why this lab exists</a>.</sub>
