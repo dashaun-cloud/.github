@@ -24,6 +24,7 @@ See [Advisor Cloud](https://github.com/dashaun-cloud/advisor-cloud) and the [Sof
 ## Reusable workflows
 
 - `.github/workflows/slsa-maven-release.yml` builds, attests, and publishes a release (SLSA Build Level 3). The JAR goes to tetsube Nexus, and the public GitHub Release carries the SBOM, VEX, provenance bundle, and `SHA256SUMS`.
+- `.github/workflows/sonar-analysis.yml` runs informational SonarQube analysis on the default branch over Tailscale. It is not a merge gate; SonarQube Community Build has no native pull request or branch analysis. It needs `SONAR_TOKEN`, the Tailscale OAuth secrets, and a tailnet policy grant from `tag:ci` to `tetsube:9000`.
 - `.github/workflows/cf-deploy-verified.yml` deploys a release to Cloud Foundry with no human in the loop, so agents can ship. Every gate is automated and fails closed:
   1. `verify` (no CF credentials) checks `SHA256SUMS`, fetches the JAR from Nexus, verifies provenance and SBOM attestations pinned to the signer workflow, the calling repository, and `refs/tags/<tag>`, and compares the embedded SBOM with the public one.
   2. `review` (Dependency-Track key only) blocks the deploy on unsuppressed findings at or above `fail-on` (default `critical`), on FAIL policy violations, or when Dependency-Track has not analyzed the latest SBOM upload within `dtrack-wait-seconds`. To unblock a false positive, record a VEX analysis in Dependency-Track; the review honors suppressions.
@@ -96,3 +97,29 @@ Setup per host and app:
 3. Generate an ed25519 key pair for the app. Add the public key to the host account's `~/.ssh/authorized_keys` as `command="$HOME/.local/bin/compose-deploy --only <app>",from="100.64.0.0/10",restrict ssh-ed25519 ...`. The key can then run only deploys of that app, from the tailnet, with no shell, PTY, or forwarding.
 4. In the app repository's `production` environment, set `DEPLOY_SSH_KEY` to the private key and `DEPLOY_SSH_KNOWN_HOSTS` to `ssh-keyscan -t ed25519 <tailnet IP>` (compare the fingerprint with the host's `/etc/ssh/ssh_host_ed25519_key.pub`).
 5. Allow `tag:ci` to reach `<host>:22` in the tailnet policy.
+
+### SonarQube analysis
+
+`.github/workflows/sonar-analysis.yml` runs `mvn verify sonar:sonar` against the tailnet-only SonarQube instance on `tetsube`. The workflow is informational: it reports results from the default branch and does not block merges or releases. Set `project-key` to the SonarQube project key (it defaults to the repository name) and `java-version` to the JDK the project builds with.
+
+Caller:
+
+```yaml
+name: sonar
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sonar:
+    uses: dashaun-cloud/.github/.github/workflows/sonar-analysis.yml@v1.9
+    permissions:
+      contents: read
+    with:
+      project-key: api-gateway
+      java-version: "17"
+    secrets: inherit
+```
+
+Callers outside `dashaun-cloud` pass `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`, `NEXUS_URL`, and `SONAR_TOKEN` by name. Before the first run, allow `tag:ci` to reach `tetsube:9000` in the tailnet policy and store `SONAR_TOKEN` as an organization or repository secret.

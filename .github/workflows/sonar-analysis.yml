@@ -1,0 +1,129 @@
+name: SonarQube Analysis (Informational)
+
+# Reusable workflow for informational SonarQube analysis on the default branch.
+# SonarQube Community Build has no native pull request or branch analysis, so
+# this workflow runs after merge and is not a merge gate. It requires tag:ci
+# access to the SonarQube endpoint on the tailnet.
+on:
+  workflow_call:
+    inputs:
+      project-key:
+        description: "SonarQube project key; defaults to the repository name"
+        required: false
+        type: string
+        default: ""
+      java-version:
+        description: "Liberica JDK version for the Maven build"
+        required: false
+        type: string
+        default: "25"
+      maven-goals:
+        description: "Maven goals run before sonar:sonar, for example verify"
+        required: false
+        type: string
+        default: "verify"
+      working-directory:
+        description: "Directory containing the Maven wrapper or pom.xml"
+        required: false
+        type: string
+        default: "."
+      sonar-host-url:
+        description: "SonarQube base URL reachable over Tailscale"
+        required: false
+        type: string
+        default: "https://tetsube.taild2842.ts.net:9000"
+      nexus-url:
+        description: "Optional override for the private Nexus base URL"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      TS_OAUTH_CLIENT_ID:
+        required: true
+      TS_OAUTH_SECRET:
+        required: true
+      NEXUS_URL:
+        description: "Private Nexus base URL reachable over Tailscale"
+        required: false
+      SONAR_TOKEN:
+        description: "SonarQube token with analysis permission for the project"
+        required: true
+
+permissions: {}
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PROJECT_KEY: ${{ inputs.project-key || github.event.repository.name }}
+      SONAR_HOST_URL: ${{ inputs.sonar-host-url }}
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      NEXUS_URL: ${{ inputs.nexus-url || secrets.NEXUS_URL }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Liberica JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: liberica
+          java-version: ${{ inputs.java-version }}
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          ping: tetsube
+
+      - name: Prepare Maven settings
+        id: settings
+        run: |
+          if [ -n "${NEXUS_URL}" ]; then
+            cat > "${RUNNER_TEMP}/maven-mirror-settings.xml" <<EOF
+            <?xml version="1.0" encoding="UTF-8"?>
+            <settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+                      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                      xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+              <mirrors>
+                <mirror>
+                  <id>nexus</id>
+                  <url>${NEXUS_URL%/}/repository/maven-public/</url>
+                  <mirrorOf>*,!sonatype-snapshots</mirrorOf>
+                </mirror>
+              </mirrors>
+            </settings>
+          EOF
+            echo "settings=${RUNNER_TEMP}/maven-mirror-settings.xml" >> "$GITHUB_OUTPUT"
+          else
+            echo "settings=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run SonarQube analysis
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          MAVEN_GOALS: ${{ inputs.maven-goals }}
+          SETTINGS_FILE: ${{ steps.settings.outputs.settings }}
+        run: |
+          MVN="mvn"
+          if [ -x ./mvnw ]; then MVN="./mvnw"; fi
+          args=(-B -ntp)
+          if [ -n "${SETTINGS_FILE}" ]; then args+=(-s "${SETTINGS_FILE}"); fi
+          read -r -a goals <<< "${MAVEN_GOALS}"
+          "${MVN}" "${args[@]}" "${goals[@]}" sonar:sonar \
+            -Dsonar.projectKey="${PROJECT_KEY}" \
+            -Dsonar.host.url="${SONAR_HOST_URL}" \
+            -Dsonar.token="${SONAR_TOKEN}"
+
+      - name: Add summary
+        if: ${{ always() }}
+        run: |
+          echo "### SonarQube analysis (informational)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Project key: \`${PROJECT_KEY}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Dashboard: ${SONAR_HOST_URL%/}/dashboard?id=${PROJECT_KEY}" >> "$GITHUB_STEP_SUMMARY"
