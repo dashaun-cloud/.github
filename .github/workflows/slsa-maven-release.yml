@@ -396,7 +396,18 @@ jobs:
           echo "Built ${IMAGE} for $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "${IMAGE}")"
 
           bp_sbom_dir="${RUNNER_TEMP}/bp-sbom"
-          pack sbom download "${IMAGE}" --output-dir "${bp_sbom_dir}"
+          if [ -n "${OCI_BUILD_COMMAND}" ]; then
+            # A repository-built image carries no buildpack SBOM metadata, so
+            # catalog it with Syft instead. The attestation job is what signs
+            # it, so a fresh catalog here is as trustworthy as pack's.
+            mkdir -p "${bp_sbom_dir}"
+            curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
+              | sh -s -- -b "${RUNNER_TEMP}/syft" > /dev/null
+            "${RUNNER_TEMP}/syft/syft" "oci:${IMAGE}" \
+              -o cyclonedx-json > "${bp_sbom_dir}/sbom.cdx.json"
+          else
+            pack sbom download "${IMAGE}" --output-dir "${bp_sbom_dir}"
+          fi
 
           bundle="${RUNNER_TEMP}/release-bundle"
           buildpack_cdx=""
