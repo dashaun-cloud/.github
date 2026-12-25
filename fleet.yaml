@@ -18,7 +18,7 @@
 #   legacy         superseded or not planned for automation
 
 schema: 1
-updated: "2026-12-22"
+updated: "2026-12-25"
 
 orgs:
   dashaun-group:
@@ -305,7 +305,7 @@ repositories:
       dependency-track: gate
       sonarqube: inform
     status: active
-    notes: "v0.1.2 live in the tetsube Nexus Compose stack. Compose deploy via compose-deploy-verified.yml v1.4."
+    notes: "v0.1.4 live in the tetsube Nexus Compose stack (arm64 GHCR image built from the JAR; Paketo builders are amd64-only). Compose deploy via compose-deploy-verified.yml v1.10."
 
   - repo: dashaun-cloud/red-team-blue-team
     visibility: private
