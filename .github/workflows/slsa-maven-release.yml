@@ -403,7 +403,7 @@ jobs:
             mkdir -p "${bp_sbom_dir}"
             curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
               | sh -s -- -b "${RUNNER_TEMP}/syft" > /dev/null
-            "${RUNNER_TEMP}/syft/syft" "oci:${IMAGE}" \
+            "${RUNNER_TEMP}/syft/syft" "docker:${IMAGE}" \
               -o cyclonedx-json > "${bp_sbom_dir}/sbom.cdx.json"
           else
             pack sbom download "${IMAGE}" --output-dir "${bp_sbom_dir}"
