@@ -196,7 +196,7 @@ $(node 340 400 220 56 "$OBS" "Grafana LGTM" "Loki, Tempo, Mimir, Pyroscope")
 $(node 600 400 196 56 "$AUTO" "SonarQube CE" "quality gates")
 $(node 70 540 220 56 "$CF" "Service Brokers" "Postgres, Redis, RabbitMQ, S3")
 $(node 340 540 220 56 "$AUTO" "Container &amp; Artifact Cache" "OCI registry + Nexus")
-$(node 900 280 155 56 "$AI" "vLLM Pool" "OpenAI /v1")
+$(node 900 280 155 56 "$AI" "Basalt + vLLM Pool" "OpenAI /v1")
 $(node 1075 280 145 56 "$AI" "Ollama + MLX" "Apple Silicon")
   <text x="900" y="378" class="mono" font-size="11" fill="${MUTED}">NVIDIA DGX Spark  /  RTX 5090</text>
   <text x="900" y="398" class="mono" font-size="11" fill="${MUTED}">RTX 4090  /  AMD Ryzen AI Max+ PRO</text>

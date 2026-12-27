@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://dashaun.cloud"><img alt="Website: dashaun.cloud" src="https://img.shields.io/badge/website-dashaun.cloud-1D4ED8"></a>
   <img alt="Cloud Foundry on KIND" src="https://img.shields.io/badge/Cloud%20Foundry-cf--for--k8s%20on%20KIND-15803D?logo=cloudfoundry&logoColor=white">
-  <img alt="Local AI with vLLM and Ollama" src="https://img.shields.io/badge/local%20AI-vLLM%20%2B%20Ollama-C2410C">
+  <img alt="Local AI with Basalt, vLLM, and Ollama" src="https://img.shields.io/badge/local%20AI-Basalt%20%2B%20vLLM%20%2B%20Ollama-C2410C">
   <img alt="Observability with Grafana LGTM" src="https://img.shields.io/badge/observability-Grafana%20LGTM-6D28D9?logo=grafana&logoColor=white">
   <img alt="Failure domains under construction" src="https://img.shields.io/badge/failure%20domains-under%20construction-A16207">
   <a href="https://dashaun.com"><img alt="dashaun.com: talks and writing" src="https://img.shields.io/badge/dashaun.com-talks%20%26%20writing-121720"></a>
@@ -48,11 +48,11 @@ Public traffic arrives through an outbound-only Cloudflare Tunnel, so the home n
 
 | Accelerator | Runtime | Role |
 | --- | --- | --- |
-| NVIDIA DGX Spark | vLLM, pipeline parallel | Long-context reasoning and vision for multi-step coding agents |
-| NVIDIA GeForce RTX 5090 | vLLM | Low-latency Mixture-of-Experts inference (35B-A3B) for coding, reasoning, and live demos |
+| NVIDIA DGX Spark | Basalt + Tensor Parallel | One 2-node pair for 1M-context reasoning, plus two standalone nodes serving 1M-context multimodal models |
+| NVIDIA GeForce RTX 5090 | Basalt | Low-latency Mixture-of-Experts inference (35B-A3B) for coding, reasoning, and live demos |
 | AMD Ryzen AI Max+ PRO (Radeon 8065S) | vLLM on ROCm | High-capacity mixture-of-experts models |
 | Apple Silicon (M-Series) | Ollama with MLX | Quiet local inference for thinking, vision, tool calling, and embeddings |
-| NVIDIA GeForce RTX 4090 Laptop | vLLM | Fast NVFP4-quantized inference (35B-A3B) with tool calling and reasoning |
+| NVIDIA GeForce RTX 4090 Laptop | Basalt | Fast NVFP4-quantized inference (35B-A3B) with tool calling and reasoning |
 
 The current model list is on the [AI Infrastructure page](https://dashaun.cloud/environments/ai-infrastructure.html) and in [models.json](https://dashaun.cloud/data/models.json).
 
@@ -79,6 +79,7 @@ Follow along on the [project roadmap](https://dashaun.cloud/roadmap.html).
 | [.github](https://github.com/dashaun-cloud/.github) | Organization profile and reusable release and verified deploy workflows |
 | [advisor-cloud](https://github.com/dashaun-cloud/advisor-cloud) | Advisor Loop, Verify, and Promote |
 | [dashaun-cloud-core](https://github.com/dashaun-cloud/dashaun-cloud-core) | Chronicle, the fleet's live event record on Cloud Foundry |
+| [llm-fleet-monitor](https://github.com/dashaun-cloud/llm-fleet-monitor) | Live Spring Boot + Compose HTML dashboard for the local LLM fleet at [llm-fleet-monitor.dashaun.cloud](https://llm-fleet-monitor.dashaun.cloud) |
 | [sso-edge](https://github.com/dashaun-cloud/sso-edge) | Identity-aware edge for the private artifact repository, with a verified Compose deploy workflow |
 
 ## FAQ
@@ -93,7 +94,7 @@ dashaun.cloud documents the homelab I run to practice building, running, and man
 
 ### How do applications reach the local AI models?
 
-Every client calls one OpenAI-compatible endpoint, `https://agentgateway.dashaun.cloud/v1`, served by AgentGateway. The gateway validates an OIDC JWT, applies per-user CEL authorization, routes the request to vLLM or Ollama MLX backends over a private Tailscale mesh, and reports token usage to Grafana through OpenTelemetry.
+Every client calls one OpenAI-compatible endpoint, `https://agentgateway.dashaun.cloud/v1`, served by AgentGateway. The gateway validates an OIDC JWT, applies per-user CEL authorization, routes the request to Basalt, vLLM, tensor-parallel, or Ollama MLX backends over a private Tailscale mesh, and reports token usage to Grafana through OpenTelemetry.
 
 ### How is the lab reachable from the internet with no open ports?
 
@@ -111,4 +112,4 @@ Yes. Most of the stack is open source you can run at home: KIND, Cloud Foundry (
 
 The site publishes its content as JSON for tools and AI agents: [topology.json](https://dashaun.cloud/data/topology.json), [models.json](https://dashaun.cloud/data/models.json), [roadmap.json](https://dashaun.cloud/data/roadmap.json), and [gallery.json](https://dashaun.cloud/data/gallery.json). A summary for language models lives at [dashaun.cloud/llms.txt](https://dashaun.cloud/llms.txt).
 
-<sub>Last updated 2026-12-26. Explore the live lab at <a href="https://dashaun.cloud">dashaun.cloud</a>, see the <a href="https://dashaun.cloud/gallery.html">hardware gallery</a>, or read <a href="https://dashaun.cloud/about.html">why this lab exists</a>.</sub>
+<sub>Last updated 2026-12-27. Explore the live lab at <a href="https://dashaun.cloud">dashaun.cloud</a>, see the <a href="https://dashaun.cloud/gallery.html">hardware gallery</a>, or read <a href="https://dashaun.cloud/about.html">why this lab exists</a>.</sub>
