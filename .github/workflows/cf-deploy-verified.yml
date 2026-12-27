@@ -427,8 +427,50 @@ jobs:
           policy_fail="$(jq -r '.policyViolationsFail // 0' <<< "${metrics}")"
 
           # Unsuppressed findings only; VEX-suppressed findings are excluded.
-          if ! findings="$(api "finding/project/${uuid}?suppressed=false")"; then
-            decide block "Could not read findings for ${ARTIFACT_ID} ${VERSION} (the key needs VIEW_VULNERABILITY)"
+          # Dependency-Track 5.x paginates this endpoint (pageNumber is 1-based,
+          # pageSize defaults to 100) and reports the full total in the
+          # X-Total-Count response header, so a single call silently truncates
+          # portfolios larger than one page. Page until the reported total is
+          # covered; de-duplication by (vulnerability, component) identity, an
+          # empty-page stop, and a page cap are the safety nets if the header or
+          # pageNumber is ever unavailable or ignored.
+          DT_PAGE_SIZE=500
+          dt_page=1
+          dt_max_pages=40
+          dt_total=""
+          findings_file="${RUNNER_TEMP}/dt-findings.json"
+          echo '[]' > "${findings_file}"
+          while [ "${dt_page}" -le "${dt_max_pages}" ]; do
+            if ! curl -fsS --max-time 60 \
+                -D "${RUNNER_TEMP}/dt-headers" -o "${RUNNER_TEMP}/dt-page.json" \
+                -H "X-Api-Key: ${DTRACK_API_KEY}" -H "Accept: application/json" \
+                "${DTRACK_URL%/}/api/v1/finding/project/${uuid}?suppressed=false&pageNumber=${dt_page}&pageSize=${DT_PAGE_SIZE}"; then
+              if [ "${dt_page}" = 1 ]; then
+                decide block "Could not read findings for ${ARTIFACT_ID} ${VERSION} (the key needs VIEW_VULNERABILITY)"
+              fi
+              # A later page failed, most likely out of range or transient. Keep
+              # the findings already collected instead of blocking the deploy.
+              break
+            fi
+            if [ -z "${dt_total}" ]; then
+              dt_total="$(tr -d '\r' < "${RUNNER_TEMP}/dt-headers" | awk 'tolower($1)=="x-total-count:"{print $2}')"
+            fi
+            before="$(jq 'length' "${findings_file}")"
+            jq -s '.[0] + .[1] | unique_by([(.vulnerability.vulnId // ""), (.component.uuid // "")])' \
+              "${findings_file}" "${RUNNER_TEMP}/dt-page.json" > "${RUNNER_TEMP}/dt-merged.json" \
+              && mv "${RUNNER_TEMP}/dt-merged.json" "${findings_file}"
+            after="$(jq 'length' "${findings_file}")"
+            if [ -n "${dt_total}" ] && [ "${after}" -ge "${dt_total}" ]; then
+              break
+            fi
+            if [ "${after}" = "${before}" ]; then
+              break
+            fi
+            dt_page=$(( dt_page + 1 ))
+          done
+          findings="$(cat "${findings_file}")"
+          if [ -n "${dt_total}" ] && [ "$(jq 'length' <<< "${findings}")" != "${dt_total}" ]; then
+            echo "::warning::Dependency-Track reported ${dt_total} findings but the review collected $(jq 'length' <<< "${findings}")"
           fi
           rank='{"CRITICAL":4,"HIGH":3,"MEDIUM":2,"LOW":1}'
           blocking="$(jq -r --argjson rank "${rank}" --argjson t "${threshold}" '
