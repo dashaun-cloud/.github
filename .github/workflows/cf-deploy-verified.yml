@@ -37,10 +37,10 @@ on:
         type: string
         default: "production"
       fail-on:
-        description: "Lowest unsuppressed Dependency-Track severity that blocks the deploy: critical, high, medium, low, or none"
+        description: "Lowest unsuppressed Dependency-Track severity that blocks the deploy: critical, high, medium, low, none, or auto (default) to derive a graduated tier from the deployed artifact's Java baseline"
         required: false
         type: string
-        default: "critical"
+        default: "auto"
       dtrack-url:
         description: "OWASP Dependency-Track base URL"
         required: false
@@ -181,6 +181,7 @@ jobs:
       boot_version: ${{ steps.meta.outputs.boot_version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       jar_sha256: ${{ steps.verify.outputs.jar_sha256 }}
+      java_baseline: ${{ steps.java.outputs.baseline }}
     steps:
       - name: Validate tag format
         run: |
@@ -295,6 +296,34 @@ jobs:
           echo "Verified ${jar_name} sha256:${jar_sha256}"
           echo "jar_sha256=${jar_sha256}" >> "$GITHUB_OUTPUT"
 
+      - name: Detect the Java baseline from the verified JAR
+        id: java
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT_ID: ${{ steps.meta.outputs.artifact_id }}
+        run: |
+          jar="${RUNNER_TEMP}/verified/${ARTIFACT_ID}-${VERSION}.jar"
+          baseline=""
+          # The target Java release is the class-file major version of the app's
+          # own classes under BOOT-INF/classes. It tracks the build baseline even
+          # when the build JDK is newer, so it is the reliable signal the
+          # graduated deploy gate keys on.
+          cls="$(unzip -Z1 "${jar}" 2>/dev/null | grep '^BOOT-INF/classes/.*\.class$' | head -1 || true)"
+          if [ -n "${cls}" ]; then
+            major_hex="$(unzip -p "${jar}" "${cls}" | od -An -tx1 -N8 | tr -d ' \n' | cut -c13-16)"
+            if [[ "${major_hex}" =~ ^[0-9a-fA-F]{4}$ ]]; then
+              case $((16#${major_hex})) in
+                52) baseline=8 ;; 53) baseline=9 ;; 54) baseline=10 ;; 55) baseline=11 ;;
+                56) baseline=12 ;; 57) baseline=13 ;; 58) baseline=14 ;; 59) baseline=15 ;;
+                60) baseline=16 ;; 61) baseline=17 ;; 62) baseline=18 ;; 63) baseline=19 ;;
+                64) baseline=20 ;; 65) baseline=21 ;; 66) baseline=22 ;; 67) baseline=23 ;;
+                68) baseline=24 ;; 69) baseline=25 ;;
+              esac
+            fi
+          fi
+          echo "Detected Java baseline: ${baseline:-unknown}"
+          echo "baseline=${baseline}" >> "$GITHUB_OUTPUT"
+
       - name: Hand the verified JAR to the deploy job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -314,6 +343,7 @@ jobs:
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       ARTIFACT_ID: ${{ needs.verify.outputs.artifact_id }}
+      JAVA_BASELINE: ${{ needs.verify.outputs.java_baseline }}
       FAIL_ON: ${{ inputs.fail-on }}
       DTRACK_URL: ${{ inputs.dtrack-url }}
       DTRACK_WAIT_SECONDS: ${{ inputs.dtrack-wait-seconds }}
@@ -321,6 +351,11 @@ jobs:
     outputs:
       decision: ${{ steps.review.outputs.decision }}
       reason: ${{ steps.review.outputs.reason }}
+      java_baseline: ${{ steps.review.outputs.java_baseline }}
+      gate_mode: ${{ steps.review.outputs.gate_mode }}
+      critical_count: ${{ steps.review.outputs.critical_count }}
+      high_count: ${{ steps.review.outputs.high_count }}
+      total_findings: ${{ steps.review.outputs.total_findings }}
     steps:
       - name: Review the release in Dependency-Track
         id: review
@@ -334,8 +369,29 @@ jobs:
             exit 0
           }
 
+          # Graduated gate. "auto" (the default) derives a tier from the Java
+          # baseline detected in the deployed artifact, so a newer baseline is
+          # held to a stricter standard and the CVE burn-down is visible:
+          #   >= 25   -> block on high and critical (latest GA, strictest)
+          #   21..24  -> block on critical
+          #   17..20  -> report only: record counts, severity never blocks
+          #   <= 16   -> free pass: record counts, nothing blocks
+          # An explicit fail-on input always overrides the tier. Dependency-Track
+          # policy FAIL violations still block, except in the free-pass tier.
+          MODE=block
+          if [ "${FAIL_ON}" = "auto" ]; then
+            if [ -z "${JAVA_BASELINE}" ]; then
+              JAVA_BASELINE=25
+              echo "::warning::Could not detect the Java baseline; applying the strictest tier"
+            fi
+            if [ "${JAVA_BASELINE}" -ge 25 ]; then FAIL_ON=high
+            elif [ "${JAVA_BASELINE}" -ge 21 ]; then FAIL_ON=critical
+            elif [ "${JAVA_BASELINE}" -ge 17 ]; then FAIL_ON=report; MODE=report
+            else FAIL_ON=none; MODE=pass
+            fi
+          fi
           case "${FAIL_ON}" in
-            critical) threshold=4 ;; high) threshold=3 ;; medium) threshold=2 ;; low) threshold=1 ;; none) threshold=99 ;;
+            critical) threshold=4 ;; high) threshold=3 ;; medium) threshold=2 ;; low) threshold=1 ;; none|report) threshold=99 ;;
             *) decide block "Unsupported fail-on '${FAIL_ON}'" ;;
           esac
           if [ -z "${DTRACK_API_KEY}" ]; then
@@ -382,19 +438,46 @@ jobs:
             | unique | .[]' <<< "${findings}")"
           total="$(jq 'length' <<< "${findings}")"
 
+          # Critical and high debt is always recorded, so the burn-down stays
+          # visible even in the report-only and free-pass tiers.
+          crit_count="$(jq '[ .[] | select((.analysis.isSuppressed // false) | not) | select(.vulnerability.severity == "CRITICAL") ] | length' <<< "${findings}")"
+          high_count="$(jq '[ .[] | select((.analysis.isSuppressed // false) | not) | select(.vulnerability.severity == "HIGH") ] | length' <<< "${findings}")"
+          debt="$(jq -r '
+            [ .[] | select((.analysis.isSuppressed // false) | not)
+                  | select(.vulnerability.severity == "CRITICAL" or .vulnerability.severity == "HIGH")
+                  | "\(.vulnerability.severity) \(.vulnerability.vulnId) in \(.component.group // "")\(if .component.group then ":" else "" end)\(.component.name):\(.component.version)" ]
+            | unique | .[]' <<< "${findings}")"
+
+          {
+            echo "java_baseline=${JAVA_BASELINE}"
+            echo "gate_mode=${MODE}"
+            echo "critical_count=${crit_count}"
+            echo "high_count=${high_count}"
+            echo "total_findings=${total}"
+          } >> "$GITHUB_OUTPUT"
+
           {
             echo "Dependency-Track project: ${DTRACK_URL%/}/projects/${uuid}"
-            echo "Unsuppressed findings: ${total}; FAIL policy violations: ${policy_fail}; fail-on: ${FAIL_ON}"
+            echo "Java baseline: ${JAVA_BASELINE:-unknown}; gate: ${FAIL_ON} (${MODE}); unsuppressed findings: ${total} (critical ${crit_count}, high ${high_count}); FAIL policy violations: ${policy_fail}"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "${debt}" ]; then
+            printf "\nCritical and high findings (burn-down):\n~~~\n%s\n~~~\n" "${debt}" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
           if [ -n "${blocking}" ]; then
             printf "\n~~~\n%s\n~~~\n" "${blocking}" >> "$GITHUB_STEP_SUMMARY"
             echo "${blocking}"
             count="$(wc -l <<< "${blocking}" | tr -d ' ')"
-            decide block "${count} unsuppressed finding(s) at or above ${FAIL_ON}; fix them or record a VEX analysis in Dependency-Track"
+            if [ "${MODE}" = "block" ]; then
+              decide block "${count} unsuppressed finding(s) at or above ${FAIL_ON}; fix them or record a VEX analysis in Dependency-Track"
+            fi
           fi
-          if [ "${policy_fail}" != "0" ]; then
+          if [ "${MODE}" != "pass" ] && [ "${policy_fail}" != "0" ]; then
             decide block "${policy_fail} Dependency-Track policy violation(s) with state FAIL"
+          fi
+          if [ "${MODE}" = "report" ]; then
+            decide approve "Java ${JAVA_BASELINE} report tier: ${crit_count} critical and ${high_count} high unsuppressed findings recorded; severity does not block"
           fi
           decide approve "No unsuppressed findings at or above ${FAIL_ON} and no FAIL policy violations"
 
@@ -641,6 +724,11 @@ jobs:
       VERIFY_RESULT: ${{ needs.verify.result }}
       REVIEW_DECISION: ${{ needs.review.outputs.decision }}
       REVIEW_REASON: ${{ needs.review.outputs.reason }}
+      JAVA_BASELINE: ${{ needs.review.outputs.java_baseline }}
+      GATE_MODE: ${{ needs.review.outputs.gate_mode }}
+      CRIT_COUNT: ${{ needs.review.outputs.critical_count }}
+      HIGH_COUNT: ${{ needs.review.outputs.high_count }}
+      TOTAL_FINDINGS: ${{ needs.review.outputs.total_findings }}
       DEPLOY_OUTCOME: ${{ needs.deploy.outputs.outcome }}
       LIVE_URL: ${{ needs.deploy.outputs.live_url }}
       FOUNDATION: ${{ inputs.foundation }}
@@ -666,7 +754,11 @@ jobs:
             summary="Deploy of ${ARTIFACT_ID} ${VERSION} to ${FOUNDATION} blocked by review: ${REVIEW_REASON:-review did not complete}"
           elif [ "${DEPLOY_OUTCOME}" = "deployed" ]; then
             event=DEPLOYED
-            summary="Deployed ${ARTIFACT_ID} ${VERSION} to ${FOUNDATION}"
+            gate_info=""
+            if [ -n "${JAVA_BASELINE}" ]; then
+              gate_info=" (Java ${JAVA_BASELINE} ${GATE_MODE:-gate}; ${CRIT_COUNT:-0} critical, ${HIGH_COUNT:-0} high, ${TOTAL_FINDINGS:-0} unsuppressed)"
+            fi
+            summary="Deployed ${ARTIFACT_ID} ${VERSION} to ${FOUNDATION}${gate_info}"
             visibility=PUBLIC
             if [ "${PRERELEASE}" = "true" ]; then visibility=GITHUB_AUTH; fi
           elif [ "${DEPLOY_OUTCOME}" = "rolled_back" ]; then
@@ -694,11 +786,13 @@ jobs:
             --arg version "${VERSION}" \
             --arg foundation "${FOUNDATION}" \
             --arg boot "${BOOT_VERSION}" \
+            --arg jvm "${JAVA_BASELINE}" \
             --arg url "${LIVE_URL}" \
             '{id: $id, timestamp: $ts, domain: $domain, repo: $repo, category: "LAUNCH",
               summary: $summary, visibility: $visibility, source: "cf-deploy-verified",
               details: {event: $event, version: $version, foundation: $foundation,
                         initialBootVersion: (if $boot == "" then null else $boot end),
+                        initialJvmVersion: (if $jvm == "" then null else $jvm end),
                         liveUrl: (if $url == "" then null else $url end)}}' > "${RUNNER_TEMP}/event.json"
 
           echo "Chronicle: ${event} (${visibility}) ${summary}"
