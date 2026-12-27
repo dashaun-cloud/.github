@@ -48,7 +48,7 @@ Public traffic arrives through an outbound-only Cloudflare Tunnel, so the home n
 
 | Accelerator | Runtime | Role |
 | --- | --- | --- |
-| NVIDIA DGX Spark | Basalt + Tensor Parallel | One 2-node pair for 1M-context reasoning, plus two standalone nodes serving 1M-context multimodal models |
+| NVIDIA DGX Spark | Basalt + Tensor Parallel | One 2-node pair for 1M-context reasoning, plus two standalone nodes serving 512K-context multimodal models |
 | NVIDIA GeForce RTX 5090 | Basalt | Low-latency Mixture-of-Experts inference (35B-A3B) for coding, reasoning, and live demos |
 | AMD Ryzen AI Max+ PRO (Radeon 8065S) | vLLM on ROCm | High-capacity mixture-of-experts models |
 | Apple Silicon (M-Series) | Ollama with MLX | Quiet local inference for thinking, vision, tool calling, and embeddings |
