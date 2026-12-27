@@ -18,7 +18,7 @@
 #   legacy         superseded or not planned for automation
 
 schema: 1
-updated: "2026-12-25"
+updated: "2026-12-26"
 
 orgs:
   dashaun-group:
@@ -70,11 +70,11 @@ repositories:
       route: api-gateway.dashaun.group
       internal: false
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal fails because Spring Cloud 2022 requires Spring Boot 3."
 
   - repo: dashaun-group/claims-service
@@ -87,11 +87,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   - repo: dashaun-group/customer-service
@@ -104,11 +104,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   - repo: dashaun-group/eureka-server
@@ -121,11 +121,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   - repo: dashaun-group/payment-service
@@ -138,11 +138,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   - repo: dashaun-group/policy-service
@@ -155,11 +155,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   - repo: dashaun-group/quote-service
@@ -172,11 +172,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   - repo: dashaun-group/underwriting-service
@@ -189,11 +189,11 @@ repositories:
       health-path: /actuator/health
       internal: true
     automation:
-      release: pending
-      deploy: pending
+      release: active
+      deploy: active
       dependency-track: gate
       sonarqube: inform
-    status: pending
+    status: active
     notes: "Live in dashaun-group/prod. Advisor Cloud proposal blocked on the Spring Cloud 2022 step."
 
   # ---------------------------------------------------------------------------
