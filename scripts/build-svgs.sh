@@ -178,7 +178,7 @@ $(crop_marks 1280 720)
     <path d="M1050 590H1070" stroke="${CON}" stroke-dasharray="4 4"/>
   </g>
 $(label 190 198 "HTTPS tunnel" "$SUBTLE")
-$(label 330 200 "agentrouter.dashaun.ai" "$SUBTLE")
+$(label 330 200 "agentgateway.dashaun.cloud" "$SUBTLE")
 $(label 172 372 "TLS to Gorouter" "$SUBTLE" end)
 $(label 172 502 "OSB bindings + Vault" "$SUBTLE" end)
 $(label 276 364 "OIDC + Spring AI" "$SUBTLE")

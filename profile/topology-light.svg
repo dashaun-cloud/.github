@@ -50,7 +50,7 @@
     <path d="M1050 590H1070" stroke="#A16207" stroke-dasharray="4 4"/>
   </g>
   <text x="190" y="198" class="mono" font-size="10.5" fill="#5A6577" text-anchor="start">HTTPS tunnel</text>
-  <text x="330" y="200" class="mono" font-size="10.5" fill="#5A6577" text-anchor="start">agentrouter.dashaun.ai</text>
+  <text x="330" y="200" class="mono" font-size="10.5" fill="#5A6577" text-anchor="start">agentgateway.dashaun.cloud</text>
   <text x="172" y="372" class="mono" font-size="10.5" fill="#5A6577" text-anchor="end">TLS to Gorouter</text>
   <text x="172" y="502" class="mono" font-size="10.5" fill="#5A6577" text-anchor="end">OSB bindings + Vault</text>
   <text x="276" y="364" class="mono" font-size="10.5" fill="#5A6577" text-anchor="start">OIDC + Spring AI</text>
@@ -142,5 +142,5 @@
   </g>
   <text x="1060" y="636" text-anchor="middle" class="mono" font-size="10.5" fill="#A16207">vCenter 8 + active-active GemFire (planned)</text>
 
-  <text x="40" y="690" class="mono" font-size="11.5" fill="#5A6577">Source: dashaun.cloud/data/topology.json  /  updated 2026-12-15  /  explore it live at dashaun.cloud</text>
+  <text x="40" y="690" class="mono" font-size="11.5" fill="#5A6577">Source: dashaun.cloud/data/topology.json  /  updated 2026-12-26  /  explore it live at dashaun.cloud</text>
 </svg>

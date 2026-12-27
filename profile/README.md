@@ -40,7 +40,7 @@ Public traffic arrives through an outbound-only Cloudflare Tunnel, so the home n
 | Environment | Status | What runs there |
 | --- | --- | --- |
 | [Automation Environment](https://dashaun.cloud/environments/automation.html) | Live | Bare-metal Linux host with Docker, a multi-node KIND cluster with Cilium, Istio Gateway API, Cloud Foundry (cf-for-k8s), AgentGateway, Grafana LGTM, SonarQube CE, and a local OCI registry with a Nexus cache |
-| [AI Infrastructure](https://dashaun.cloud/environments/ai-infrastructure.html) | Live | NVIDIA DGX Spark, RTX 5090, RTX 4090, AMD Ryzen AI Max+ PRO, and Apple Silicon behind one OpenAI-compatible endpoint, `agentrouter.dashaun.ai/v1` |
+| [AI Infrastructure](https://dashaun.cloud/environments/ai-infrastructure.html) | Live | NVIDIA DGX Spark, RTX 5090, RTX 4090, AMD Ryzen AI Max+ PRO, and Apple Silicon behind one OpenAI-compatible endpoint, `agentgateway.dashaun.cloud/v1` |
 | [K11 Environment (Failure Domain 1)](https://dashaun.cloud/environments/k11.html) | Under construction | GMKtec NucBox K11 cluster with 2.5 GbE switching and its own NAS |
 | [NUC Environment (Failure Domain 2)](https://dashaun.cloud/environments/nuc.html) | Under construction | Intel NUC cluster running ESXi 8 with its own NAS |
 
@@ -49,10 +49,10 @@ Public traffic arrives through an outbound-only Cloudflare Tunnel, so the home n
 | Accelerator | Runtime | Role |
 | --- | --- | --- |
 | NVIDIA DGX Spark | vLLM, pipeline parallel | Long-context reasoning and vision for multi-step coding agents |
-| NVIDIA GeForce RTX 5090 | vLLM | Low-latency vision-language and coding inference for live demos |
+| NVIDIA GeForce RTX 5090 | vLLM | Low-latency Mixture-of-Experts inference (35B-A3B) for coding, reasoning, and live demos |
 | AMD Ryzen AI Max+ PRO (Radeon 8065S) | vLLM on ROCm | High-capacity mixture-of-experts models |
 | Apple Silicon (M-Series) | Ollama with MLX | Quiet local inference for thinking, vision, tool calling, and embeddings |
-| NVIDIA GeForce RTX 4090 Laptop | vLLM | Fast open-weight inference (gpt-oss-20b) with tool calling and reasoning |
+| NVIDIA GeForce RTX 4090 Laptop | vLLM | Fast NVFP4-quantized inference (35B-A3B) with tool calling and reasoning |
 
 The current model list is on the [AI Infrastructure page](https://dashaun.cloud/environments/ai-infrastructure.html) and in [models.json](https://dashaun.cloud/data/models.json).
 
@@ -93,7 +93,7 @@ dashaun.cloud documents the homelab I run to practice building, running, and man
 
 ### How do applications reach the local AI models?
 
-Every client calls one OpenAI-compatible endpoint, `https://agentrouter.dashaun.ai/v1`, served by AgentGateway. The gateway validates an OIDC JWT, applies per-user CEL authorization, routes the request to vLLM or Ollama MLX backends over a private Tailscale mesh, and reports token usage to Grafana through OpenTelemetry.
+Every client calls one OpenAI-compatible endpoint, `https://agentgateway.dashaun.cloud/v1`, served by AgentGateway. The gateway validates an OIDC JWT, applies per-user CEL authorization, routes the request to vLLM or Ollama MLX backends over a private Tailscale mesh, and reports token usage to Grafana through OpenTelemetry.
 
 ### How is the lab reachable from the internet with no open ports?
 
@@ -111,4 +111,4 @@ Yes. Most of the stack is open source you can run at home: KIND, Cloud Foundry (
 
 The site publishes its content as JSON for tools and AI agents: [topology.json](https://dashaun.cloud/data/topology.json), [models.json](https://dashaun.cloud/data/models.json), [roadmap.json](https://dashaun.cloud/data/roadmap.json), and [gallery.json](https://dashaun.cloud/data/gallery.json). A summary for language models lives at [dashaun.cloud/llms.txt](https://dashaun.cloud/llms.txt).
 
-<sub>Last updated 2026-12-23. Explore the live lab at <a href="https://dashaun.cloud">dashaun.cloud</a>, see the <a href="https://dashaun.cloud/gallery.html">hardware gallery</a>, or read <a href="https://dashaun.cloud/about.html">why this lab exists</a>.</sub>
+<sub>Last updated 2026-12-26. Explore the live lab at <a href="https://dashaun.cloud">dashaun.cloud</a>, see the <a href="https://dashaun.cloud/gallery.html">hardware gallery</a>, or read <a href="https://dashaun.cloud/about.html">why this lab exists</a>.</sub>
