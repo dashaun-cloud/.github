@@ -19,9 +19,9 @@
 ## 3. Domain Mapping
 | Domain | Role in the Software Factory |
 | :--- | :--- |
-| **`dashaun.cloud`** | **Central Factory Chronicle & Architecture Hub.** Master timeline rolling up events across all domains, observability, and documentation. |
+| **`dashaun.cloud`** | **Central Factory Chronicle & Architecture Hub.** Master timeline rolling up events across all domains, the Grafana observability stack at `grafana.dashaun.cloud`, and documentation. |
 | **`dashaun.dev`** | **Workloads & App Routes (`*.dashaun.dev`).** Hosts the live Spring Boot matrix (GA vs. Milestone/RC, LTS vs. EA JVM, inter-app traffic generators). |
-| **`dashaun.ai`** | **Spring AI Agent & Inference Layer (`*.dashaun.ai`).** Houses `agentrouter.dashaun.ai`, `grafana.dashaun.ai`, agent endpoints, and gated telemetry views. |
+| **`dashaun.ai`** | **Spring AI Agent & Inference Layer (`*.dashaun.ai`).** Houses `agentrouter.dashaun.ai`, agent endpoints, and gated telemetry views. |
 | **`dashaun.group`** | **First Live Showcase Domain (Timeline #1).** Backed by `github.com/dashaun-group`; demonstrates per-domain upgrade history, SBOMs, and CVEs avoided. |
 | **`dashaun.cc`** | **Conference-Talk Sandbox (Timeline #2).** Used to launch new apps live on stage so `APP_LAUNCH` events hit the central timeline in real time. |
 | **`dashaun.com`** | **Narrative Front Door.** Articles, talks, and the human story linking into `dashaun.cloud` for live proof. |
